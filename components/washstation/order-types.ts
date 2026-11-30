@@ -1,0 +1,15 @@
+export type OrderStatus =
+  | 'pending_dropoff'
+  | 'checked_in'
+  | 'sorting'
+  | 'washing'
+  | 'drying'
+  | 'folding'
+  | 'ready'
+  | 'ready_for_pickup'
+  | 'out_for_delivery'
+  | 'completed'
+  | 'cancelled'
+  | 'pending'
+  | 'in_progress'
+  | 'delivered';
