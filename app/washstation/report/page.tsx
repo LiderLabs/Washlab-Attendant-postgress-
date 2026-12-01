@@ -1,6 +1,8 @@
 'use client';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Suspense, useState, useEffect, useRef, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { WashStationLayout } from '@/components/washstation/WashStationLayout';
+import { ReportHistoryContent } from '@/components/washstation/pages/ReportHistoryContent';
 import { useStationSession } from '@/hooks/useStationSession';
 import { fetchApi } from '@/lib/api-client';
 import { RestActionVerification } from '@/components/washstation/RestActionVerification';
@@ -21,18 +23,37 @@ function fmt(n: number) {
   return `₵${n.toFixed(2)}`;
 }
 
+function reportDateFromQuery(value: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return today();
+  const timestamp = Date.parse(`${value}T00:00:00Z`);
+  return Number.isNaN(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== value
+    ? today()
+    : value;
+}
+
 export default function DailyReportPage() {
+  return (
+    <Suspense fallback={<div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin" /></div>}>
+      <DailyReportContent />
+    </Suspense>
+  );
+}
+
+function DailyReportContent() {
+  const searchParams = useSearchParams();
+  const reportDate = reportDateFromQuery(searchParams.get('date'));
   const { stationToken, isSessionValid, sessionData } = useStationSession();
   const branchName = sessionData?.branchName;
   const [autoData, setAutoData] = useState<any>(null);
   const [existingDraft, setExistingDraft] = useState<any>(null);
+  const [reportDataDate, setReportDataDate] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshReport = useCallback(async () => {
     if (!stationToken || !isSessionValid) return;
     setIsLoading(true);
-    const params = new URLSearchParams({ date: today() });
+    const params = new URLSearchParams({ date: reportDate });
     try {
       const [auto, draft] = await Promise.all([
         fetchApi<any>(`/v1/station/reports/auto?${params.toString()}`),
@@ -40,13 +61,14 @@ export default function DailyReportPage() {
       ]);
       setAutoData(auto);
       setExistingDraft(draft);
+      setReportDataDate(reportDate);
       setLoadError(null);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Unable to load daily report');
     } finally {
       setIsLoading(false);
     }
-  }, [stationToken, isSessionValid]);
+  }, [stationToken, isSessionValid, reportDate]);
 
   useEffect(() => {
     void refreshReport();
@@ -71,12 +93,12 @@ export default function DailyReportPage() {
   const isSubmittingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedDate, setLoadedDate] = useState<string | null>(null);
   const [showVerification, setShowVerification] = useState(false);
 
   // Load from existing draft or auto-data
   useEffect(() => {
-    if (loaded || isLoading || (!existingDraft && !autoData)) return;
+    if (reportDataDate !== reportDate || loadedDate === reportDate || isLoading || (!existingDraft && !autoData)) return;
     if (existingDraft) {
       setAttendants(existingDraft.attendantsOnShift?.length ? existingDraft.attendantsOnShift : ['']);
       setSoapUnits(existingDraft.soapUnitsUsed ?? 0);
@@ -94,11 +116,11 @@ export default function DailyReportPage() {
     setFreeWashCount(computed.freeWashCount ?? 0);
     setTokenRevenue((computed.tokenRevenuePesewas ?? 0) / 100);
     setServiceBreakdown(computed.serviceBreakdown ?? []);
-    setLoaded(true);
-  }, [autoData, existingDraft, isLoading, loaded]);
+    setLoadedDate(reportDate);
+  }, [autoData, existingDraft, isLoading, loadedDate, reportDate, reportDataDate]);
 
   const buildPayload = () => ({
-    date: today(),
+    date: reportDate,
     attendantsOnShift: attendants.filter(a => a.trim()),
     washerTokensUsed: washerTokens,
     dryerTokensUsed: dryerTokens,
@@ -153,7 +175,7 @@ export default function DailyReportPage() {
   };
 
   const handleRefreshAuto = async () => {
-    setLoaded(false);
+    setLoadedDate(null);
     await refreshReport();
   };
 
@@ -191,7 +213,7 @@ export default function DailyReportPage() {
               Daily Report
             </h1>
             <p className="text-sm text-muted-foreground mt-0.5">
-              {branchName || 'Branch'} &mdash; {today()}
+              {branchName || 'Branch'} &mdash; {reportDate}
             </p>
           </div>
           {isSubmitted ? (
@@ -325,7 +347,7 @@ export default function DailyReportPage() {
         <div className="bg-primary/5 border border-primary/20 rounded-xl p-4 space-y-2">
           <h2 className="font-semibold text-sm text-foreground mb-3">Summary</h2>
           {[
-            ['Date', today()],
+            ['Date', reportDate],
             ['Branch', branchName || '-'],
             ['Attendants', attendants.filter(a => a.trim()).join(', ') || '-'],
             ['Washer Tokens', washerTokens],
@@ -382,6 +404,7 @@ export default function DailyReportPage() {
           onVerified={handleSubmitVerified}
         />
       </div>
+      <ReportHistoryContent />
     </WashStationLayout>
   );
 }
