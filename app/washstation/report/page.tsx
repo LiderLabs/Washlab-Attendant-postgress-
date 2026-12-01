@@ -1,9 +1,9 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
-import { useQuery, useMutation } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { WashStationLayout } from '@/components/washstation/WashStationLayout';
 import { useStationSession } from '@/hooks/useStationSession';
+import { fetchApi } from '@/lib/api-client';
+import { RestActionVerification } from '@/components/washstation/RestActionVerification';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -18,25 +18,39 @@ function today() {
 }
 
 function fmt(n: number) {
-  return `GHS ${n.toFixed(2)}`;
+  return `₵${n.toFixed(2)}`;
 }
 
 export default function DailyReportPage() {
-  const { stationToken, valid: isSessionValid, branchId: _branchId, branchName } = useStationSession() as any;
-  console.log('SESSION:', { stationToken: !!stationToken, isSessionValid, _branchId });
-  const branchId = _branchId;
+  const { stationToken, isSessionValid, sessionData } = useStationSession();
+  const branchName = sessionData?.branchName;
+  const [autoData, setAutoData] = useState<any>(null);
+  const [existingDraft, setExistingDraft] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
-  const autoData = useQuery(
-    (api as any).dailyReports.getAutoData,
-    branchId ? { branchId, date: today() } : 'skip'
-  );
-  const existingDraft = useQuery(
-    (api as any).dailyReports.getDraft,
-    branchId && isSessionValid ? { branchId, date: today() } : 'skip'
-  );
+  const refreshReport = useCallback(async () => {
+    if (!stationToken || !isSessionValid) return;
+    setIsLoading(true);
+    const params = new URLSearchParams({ date: today() });
+    try {
+      const [auto, draft] = await Promise.all([
+        fetchApi<any>(`/v1/station/reports/auto?${params.toString()}`),
+        fetchApi<any>(`/v1/station/reports/draft?${params.toString()}`),
+      ]);
+      setAutoData(auto);
+      setExistingDraft(draft);
+      setLoadError(null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load daily report');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [stationToken, isSessionValid]);
 
-  const saveDraftMutation = useMutation((api as any).dailyReports.saveDraft);
-  const submitMutation = useMutation((api as any).dailyReports.submit);
+  useEffect(() => {
+    void refreshReport();
+  }, [refreshReport]);
 
   // Form state
   const [attendants, setAttendants] = useState<string[]>(['']);
@@ -45,7 +59,6 @@ export default function DailyReportPage() {
   const [cashAmount, setCashAmount] = useState(0);
   const [mobileMoneyAmount, setMobileMoneyAmount] = useState(0);
   const [cardAmount, setCardAmount] = useState(0);
-  const [paystackAmount, setPaystackAmount] = useState(0);
   const [soapUnits, setSoapUnits] = useState(0);
   const [freeWashCount, setFreeWashCount] = useState(0);
   const [tokenRevenue, setTokenRevenue] = useState(0);
@@ -59,59 +72,37 @@ export default function DailyReportPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [showVerification, setShowVerification] = useState(false);
 
   // Load from existing draft or auto-data
   useEffect(() => {
-    if (loaded) return;
-    if (existingDraft && existingDraft.status === 'submitted') { setLoaded(true); return; }
+    if (loaded || isLoading || (!existingDraft && !autoData)) return;
     if (existingDraft) {
-      // Manual fields come from draft
       setAttendants(existingDraft.attendantsOnShift?.length ? existingDraft.attendantsOnShift : ['']);
       setSoapUnits(existingDraft.soapUnitsUsed ?? 0);
       setWashingPlanCount(existingDraft.washingPlanCount ?? 0);
       setTechnicalFaults(existingDraft.technicalFaultCount ?? 0);
       setFaultNotes(existingDraft.technicalFaultNotes ?? '');
       setNotes(existingDraft.notes ?? '');
-      // Tokens and payments always come from live system data
-      if (autoData) {
-        setWasherTokens(autoData.washerTokensUsed ?? 0);
-        setSoapUnits(autoData.washerTokensUsed ?? 0);
-        setDryerTokens(autoData.dryerTokensUsed ?? 0);
-        setCashAmount(autoData.cashAmount ?? 0);
-        setMobileMoneyAmount(autoData.mobileMoneylAmount ?? 0);
-        setCardAmount(autoData.cardAmount ?? 0);
-        setPaystackAmount(autoData.paystackAmount ?? 0);
-        setFreeWashCount(autoData.freeWashCount ?? 0);
-        setTokenRevenue(autoData.tokenRevenue ?? 0);
-        setServiceBreakdown(autoData.serviceBreakdown ?? []);
-      }
-      setLoaded(true);
-    } else if (autoData) {
-      setWasherTokens(autoData.washerTokensUsed ?? 0);
-      setDryerTokens(autoData.dryerTokensUsed ?? 0);
-      setCashAmount(autoData.cashAmount ?? 0);
-      setMobileMoneyAmount(autoData.mobileMoneylAmount ?? 0);
-      setCardAmount(autoData.cardAmount ?? 0);
-      setPaystackAmount(autoData.paystackAmount ?? 0);
-      setFreeWashCount(autoData.freeWashCount ?? 0);
-      setServiceBreakdown(autoData.serviceBreakdown ?? []);
-      setLoaded(true);
     }
-  }, [existingDraft, autoData]); // eslint-disable-line react-hooks/exhaustive-deps
+    const computed = autoData ?? existingDraft;
+    setWasherTokens(existingDraft?.washerTokensUsed ?? computed.washerTokensUsed ?? 0);
+    setDryerTokens(existingDraft?.dryerTokensUsed ?? computed.dryerTokensUsed ?? 0);
+    setCashAmount((existingDraft?.cashPesewas ?? computed.cashPesewas ?? 0) / 100);
+    setMobileMoneyAmount((existingDraft?.mobileMoneyPesewas ?? computed.mobileMoneyPesewas ?? 0) / 100);
+    setCardAmount((existingDraft?.cardPesewas ?? computed.cardPesewas ?? 0) / 100);
+    setFreeWashCount(computed.freeWashCount ?? 0);
+    setTokenRevenue((computed.tokenRevenuePesewas ?? 0) / 100);
+    setServiceBreakdown(computed.serviceBreakdown ?? []);
+    setLoaded(true);
+  }, [autoData, existingDraft, isLoading, loaded]);
 
   const buildPayload = () => ({
-    branchId,
     date: today(),
     attendantsOnShift: attendants.filter(a => a.trim()),
     washerTokensUsed: washerTokens,
     dryerTokensUsed: dryerTokens,
-    serviceBreakdown,
-    cashAmount,
-    mobileMoneylAmount: mobileMoneyAmount,
-    cardAmount,
-    paystackAmount,
     soapUnitsUsed: soapUnits,
-    freeWashCount,
     washingPlanCount,
     technicalFaultCount: technicalFaults,
     technicalFaultNotes: faultNotes || undefined,
@@ -119,10 +110,14 @@ export default function DailyReportPage() {
   });
 
   const handleSaveDraft = async () => {
-    if (!branchId) return;
+    if (!stationToken) return;
     setIsSaving(true);
     try {
-      await saveDraftMutation(buildPayload());
+      await fetchApi('/v1/station/reports/draft', {
+        method: 'PUT',
+        body: buildPayload(),
+      });
+      await refreshReport();
       toast.success('Draft saved!');
     } catch (e: any) {
       toast.error(e?.message || 'Failed to save draft');
@@ -132,23 +127,24 @@ export default function DailyReportPage() {
   };
 
   const handleSubmit = async () => {
-    if (!branchId) return;
+    if (!stationToken) return;
     if (attendants.filter(a => a.trim()).length === 0) {
       toast.error('Add at least one attendant name');
       return;
     }
+    setShowVerification(true);
+  };
+
+  const handleSubmitVerified = async (attendantId: string, pin: string) => {
     setIsSubmitting(true);
     try {
-      await submitMutation(buildPayload());
+      await fetchApi('/v1/station/reports/submit', {
+        method: 'POST',
+        body: { ...buildPayload(), attendantId, pin },
+      });
+      setShowVerification(false);
       toast.success('Daily report submitted successfully!');
-      // Reset for next day
-      setTimeout(() => {
-        setWasherTokens(0); setDryerTokens(0);
-        setCashAmount(0); setMobileMoneyAmount(0); setCardAmount(0); setPaystackAmount(0);
-        setSoapUnits(0); setFreeWashCount(0); setWashingPlanCount(0);
-        setTechnicalFaults(0); setFaultNotes(''); setNotes('');
-        setServiceBreakdown([]); setAttendants(['']); setLoaded(false);
-      }, 2000);
+      await refreshReport();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to submit report');
     } finally {
@@ -156,10 +152,13 @@ export default function DailyReportPage() {
     }
   };
 
-  const handleRefreshAuto = () => { setLoaded(false); };
+  const handleRefreshAuto = async () => {
+    setLoaded(false);
+    await refreshReport();
+  };
 
   const totalTokens = washerTokens + dryerTokens;
-  const totalRevenue = cashAmount + mobileMoneyAmount + cardAmount + paystackAmount;
+  const totalRevenue = cashAmount + mobileMoneyAmount + cardAmount;
   const isSubmitted = existingDraft?.status === 'submitted';
 
   const numField = (label: string, value: number, setter: (v: number) => void, prefix = '', readonly = false) => (
@@ -182,6 +181,8 @@ export default function DailyReportPage() {
   return (
     <WashStationLayout title="Daily Report">
       <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-6">
+        {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+        {isLoading && <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin" /></div>}
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -283,10 +284,10 @@ export default function DailyReportPage() {
         <div className="bg-card border border-border rounded-xl p-4 space-y-4">
           <h2 className="font-semibold text-sm text-foreground">Payment Breakdown</h2>
           <div className="grid grid-cols-2 gap-4">
-            {[['Cash', cashAmount], ['Mobile Money', mobileMoneyAmount], ['Card', cardAmount + paystackAmount]].map(([label, val]) => (
+            {[['Cash', cashAmount], ['Mobile Money', mobileMoneyAmount], ['Card', cardAmount]].map(([label, val]) => (
               <div key={label as string} className="flex flex-col gap-1">
                 <label className="text-xs text-muted-foreground font-medium">{label as string} <span className="text-primary text-xs">(system)</span></label>
-                <div className="px-3 py-2 bg-muted/50 rounded-lg text-sm font-bold text-foreground">GHS {(val as number).toFixed(2)}</div>
+                <div className="px-3 py-2 bg-muted/50 rounded-lg text-sm font-bold text-foreground">₵{(val as number).toFixed(2)}</div>
               </div>
             ))}
           </div>
@@ -374,6 +375,12 @@ export default function DailyReportPage() {
             </Button>
           </div>
         )}
+        <RestActionVerification
+          open={showVerification}
+          actionType="submit daily report"
+          onCancel={() => setShowVerification(false)}
+          onVerified={handleSubmitVerified}
+        />
       </div>
     </WashStationLayout>
   );

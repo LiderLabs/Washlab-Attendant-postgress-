@@ -1,322 +1,373 @@
-'use client';
+"use client"
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
-import { format } from 'date-fns';
-import { Search, Repeat, ShieldCheck, Plus, ArrowRight, Loader2, AlertTriangle } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { useStationSession } from '@/hooks/useStationSession';
-import { OwnedVoucher, GiftVoucher } from '@/components/VoucherCard';
-import { SubscriptionVerifyDialog } from '../SubscriptionVerifyDialog';
-import { SubscriptionRedeemCard } from '../SubscriptionRedeemCard';
+import { FormEvent, useEffect, useState } from "react"
+import { useRouter } from "next/navigation"
+import { AlertCircle, CheckCircle2, Loader2, Search, ShieldCheck } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { useStationSession } from "@/hooks/useStationSession"
+import { fetchApi } from "@/lib/api-client"
+import { RestActionVerification } from "@/components/washstation/RestActionVerification"
+import { toast } from "sonner"
 
-const CTX_KEY = 'washlab_subscription_ctx';
+interface StationSubscription {
+  id: string
+  code: string
+  customerName: string
+  phoneNumber: string
+  planName: string
+  loadsTotal: number
+  loadsRemaining: number
+  status: string
+  validAtThisBranch?: boolean
+}
 
-const STATUS_STYLES: Record<string, string> = {
-  active: 'bg-green-100 text-green-700',
-  expired: 'bg-amber-100 text-amber-700',
-  exhausted: 'bg-blue-100 text-blue-700',
-  cancelled: 'bg-red-100 text-red-700',
-};
+interface StationOrder {
+  id: string
+  orderNumber: string
+  status: string
+  paymentStatus: string
+  serviceType: string
+  finalPricePesewas: number
+  placedAt: string
+  customer: { name: string; phoneNumber: string }
+}
+
+interface OtpRequest {
+  otpId: string
+  expiresAt: string
+  maskedPhone: string
+}
+
+interface RedemptionResult {
+  orderNumber: string
+  tokensUsed: number
+  loadsRemaining: number
+  customerName: string
+  phoneNumber: string
+  planName: string
+}
 
 export function SubscriptionsContent() {
-  const router = useRouter();
-  const { stationToken, isSessionValid } = useStationSession();
-
-  const [search, setSearch] = useState('');
-  const [debounced, setDebounced] = useState('');
-  const [verifyFor, setVerifyFor] = useState<any>(null);
-  const [otpId, setOtpId] = useState<string | null>(null);
-  const [redeemOrder, setRedeemOrder] = useState<any>(null);
+  const router = useRouter()
+  const { stationToken, isSessionValid } = useStationSession()
+  const [search, setSearch] = useState("")
+  const [subscriptions, setSubscriptions] = useState<StationSubscription[] | null>(null)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [selectedSubscription, setSelectedSubscription] = useState<StationSubscription | null>(null)
+  const [verificationOpen, setVerificationOpen] = useState(false)
+  const [attendantId, setAttendantId] = useState<string | null>(null)
+  const [attendantPin, setAttendantPin] = useState<string | null>(null)
+  const [otpRequest, setOtpRequest] = useState<OtpRequest | null>(null)
+  const [otp, setOtp] = useState("")
+  const [orderSearch, setOrderSearch] = useState("")
+  const [orders, setOrders] = useState<StationOrder[]>([])
+  const [ordersLoading, setOrdersLoading] = useState(false)
+  const [ordersError, setOrdersError] = useState<string | null>(null)
+  const [redeemingOrderId, setRedeemingOrderId] = useState<string | null>(null)
+  const [redemption, setRedemption] = useState<RedemptionResult | null>(null)
+  const [now, setNow] = useState(Date.now())
+  const [giftResult, setGiftResult] = useState<{
+    code: string
+    valid: boolean
+    error?: string
+    voucher?: { code: string; name: string | null; discountType: string; discountValue: number }
+  } | null>(null)
+  const [giftLoading, setGiftLoading] = useState(false)
+  const isGift = /^GV-/i.test(search.trim())
 
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(search.trim()), 300);
-    return () => clearTimeout(t);
-  }, [search]);
+    if (!stationToken || !isSessionValid || search.trim().length < 3 || isGift) {
+      setSubscriptions(null)
+      setSearchError(null)
+      return
+    }
 
-  const isGift = /^GV-/i.test(debounced);
+    let active = true
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ query: search.trim() })
+      fetchApi<StationSubscription[]>(`/v1/station/subscriptions/lookup?${params.toString()}`)
+        .then((result) => {
+          if (!active) return
+          setSubscriptions(result)
+          setSearchError(null)
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            setSubscriptions([])
+            setSearchError(error instanceof Error ? error.message : "Unable to search subscriptions")
+          }
+        })
+    }, 300)
 
-  const results: any[] | undefined = useQuery(
-    (api as any).subscriptions.stationLookup,
-    stationToken && isSessionValid && debounced.length >= 3 && !isGift ? { stationToken, query: debounced } : 'skip'
-  );
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [search, stationToken, isSessionValid, isGift])
 
-  const giftResult: any = useQuery(
-    (api as any).subscriptions.stationGiftVoucherLookup,
-    stationToken && isSessionValid && isGift && debounced.length >= 5 ? { stationToken, code: debounced } : 'skip'
-  );
+  useEffect(() => {
+    const code = search.trim()
+    if (!stationToken || !isSessionValid || !isGift || code.length < 5) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      setGiftLoading(true)
+      fetchApi<{
+        valid: boolean
+        error?: string
+        voucher?: { code: string; name: string | null; discountType: string; discountValue: number }
+      }>("/v1/station/vouchers/validate", {
+        method: "POST",
+        body: { code },
+      })
+        .then((result) => {
+          if (active) setGiftResult({ ...result, code })
+        })
+        .catch((error: unknown) => {
+          if (active) setGiftResult({
+            code,
+            valid: false,
+            error: error instanceof Error ? error.message : "Unable to validate gift voucher",
+          })
+        })
+        .finally(() => { if (active) setGiftLoading(false) })
+    }, 300)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [search, stationToken, isSessionValid, isGift])
 
   const startGiftOrder = (code: string) => {
+    sessionStorage.setItem("washlab_pending_voucher", JSON.stringify({ code, at: Date.now() }))
+    sessionStorage.removeItem("washlab_prefilledCustomer")
+    router.push("/washstation/new-order")
+  }
+
+  useEffect(() => {
+    if (!otpRequest) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [otpRequest])
+
+  const secondsLeft = otpRequest
+    ? Math.max(0, Math.floor((new Date(otpRequest.expiresAt).getTime() - now) / 1000))
+    : 0
+  const phoneSuffix = selectedSubscription?.phoneNumber.replace(/\D/g, "").slice(-3)
+  const eligibleOrders = selectedSubscription
+    ? orders.filter((order) => {
+        const sameName = order.customer.name.trim().toLowerCase() === selectedSubscription.customerName.trim().toLowerCase()
+        const orderPhone = order.customer.phoneNumber.replace(/\D/g, "")
+        return sameName && (!phoneSuffix || orderPhone.endsWith(phoneSuffix))
+      })
+    : []
+
+  const handleOrderSearch = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const query = orderSearch.trim()
+    if (query.length < 2) return
+
+    setOrdersLoading(true)
+    setOrdersError(null)
     try {
-      sessionStorage.setItem('washlab_pending_voucher', JSON.stringify({ code, at: Date.now() }));
-      sessionStorage.removeItem('washlab_prefilledCustomer');
-    } catch {}
-    router.push('/washstation/new-order');
-  };
+      const params = new URLSearchParams({ search: query, limit: "100" })
+      const result = await fetchApi<{ items: StationOrder[]; nextCursor: string | null }>(
+        `/v1/station/orders?${params.toString()}`
+      )
+      setOrders(result.items)
+    } catch (error) {
+      setOrdersError(error instanceof Error ? error.message : "Unable to search orders")
+      setOrders([])
+    } finally {
+      setOrdersLoading(false)
+    }
+  }
 
-  const otpState: any = useQuery(
-    (api as any).subscriptions.stationGetOtpState,
-    stationToken && otpId ? { stationToken, otpId: otpId as any } : 'skip'
-  );
-  const orders: any[] | undefined = useQuery(
-    (api as any).subscriptions.stationOrdersForVerified,
-    stationToken && otpId && otpState?.verified ? { stationToken, otpId: otpId as any } : 'skip'
-  );
-
-  const reset = () => {
-    setOtpId(null);
-    setRedeemOrder(null);
-    setVerifyFor(null);
-    setSearch('');
-    try { sessionStorage.removeItem(CTX_KEY); } catch {}
-  };
-
-  const startNewOrder = () => {
-    if (!otpId || !otpState) return;
+  const handlePinVerified = async (id: string, pin: string) => {
+    if (!selectedSubscription) return
     try {
-      sessionStorage.setItem(CTX_KEY, JSON.stringify({ otpId }));
-      if (otpState.customerId) {
-        sessionStorage.setItem(
-          'washlab_prefilledCustomer',
-          JSON.stringify({
-            id: otpState.customerId,
-            name: otpState.customerName || 'Customer',
-            phone: otpState.phoneNumber || '',
-            email: otpState.customerEmail || '',
-            skipPhone: true,
-          })
-        );
-      }
-    } catch {}
-    router.push('/washstation/new-order');
-  };
+      const request = await fetchApi<{ success: boolean } & OtpRequest>(
+        "/v1/station/subscriptions/send-otp",
+        {
+          method: "POST",
+          body: { subscriptionId: selectedSubscription.id, attendantId: id, pin },
+        }
+      )
+      setAttendantId(id)
+      setAttendantPin(pin)
+      setOtpRequest(request)
+      setOtp("")
+      setVerificationOpen(false)
+      toast.success(`Verification code sent to ${request.maskedPhone}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not send verification code")
+    }
+  }
 
-  const goToComplete = (orderId: string) => {
-    reset();
-    router.push(`/washstation/order-complete?orderId=${orderId}&paymentMethod=subscription&amountPaid=0&changeDue=0`);
-  };
+  const handleRedeem = async (order: StationOrder) => {
+    if (!selectedSubscription || !attendantId || !attendantPin || !otpRequest || otp.length !== 4) return
+    setRedeemingOrderId(order.id)
+    try {
+      const result = await fetchApi<RedemptionResult>("/v1/station/subscriptions/redeem", {
+        method: "POST",
+        body: {
+          subscriptionId: selectedSubscription.id,
+          orderId: order.id,
+          otp,
+          attendantId,
+          pin: attendantPin,
+        },
+      })
+      setRedemption(result)
+      toast.success("Subscription applied to the order")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not redeem subscription")
+    } finally {
+      setRedeemingOrderId(null)
+    }
+  }
+
+  const resetRedemption = () => {
+    setSelectedSubscription(null)
+    setVerificationOpen(false)
+    setAttendantId(null)
+    setAttendantPin(null)
+    setOtpRequest(null)
+    setOtp("")
+    setOrderSearch("")
+    setOrders([])
+    setOrdersError(null)
+    setRedemption(null)
+  }
 
   if (!isSessionValid || !stationToken) {
-    return (
-      <div className="flex items-center justify-center min-h-[300px]">
-        <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
-      </div>
-    );
+    return <div className="flex min-h-[300px] items-center justify-center"><Loader2 className="h-5 w-5 animate-spin" /></div>
   }
 
-  // ───────────────────────── verified: pick an order or start a new one
-  if (otpId && otpState?.verified) {
-    const sub = otpState.subscription;
-    return (
-      <div className="max-w-2xl mx-auto space-y-4">
-        <Card>
-          <CardContent className="p-5 flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-green-600 mt-0.5" />
-            <div className="flex-1">
-              <p className="font-semibold text-foreground">{sub.customerName} is verified</p>
-              <p className="text-sm text-muted-foreground">
-                {sub.planName} · <span className="font-medium text-foreground">{sub.loadsRemaining}</span> of{' '}
-                {sub.loadsTotal} tokens left
-              </p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={reset}>Cancel</Button>
-          </CardContent>
-        </Card>
-
-        {redeemOrder ? (
-          <Card>
-            <CardHeader><CardTitle className="text-base">Order #{redeemOrder.orderNumber}</CardTitle></CardHeader>
-            <CardContent>
-              <SubscriptionRedeemCard
-                stationToken={stationToken}
-                otpId={otpId}
-                orderId={redeemOrder._id}
-                orderNumber={redeemOrder.orderNumber}
-                onDone={() => goToComplete(redeemOrder._id)}
-                onExpired={reset}
-              />
-              <Button variant="ghost" size="sm" className="mt-3" onClick={() => setRedeemOrder(null)}>
-                ← Choose a different order
-              </Button>
-            </CardContent>
-          </Card>
-        ) : (
-          <>
-            <Card>
-              <CardHeader><CardTitle className="text-base">Unpaid orders for this customer</CardTitle></CardHeader>
-              <CardContent className="space-y-2">
-                {orders === undefined ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                ) : orders.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No unpaid orders yet. Create the order, then pay with the subscription.</p>
-                ) : (
-                  orders.map((o: any) => (
-                    <button
-                      key={o._id}
-                      onClick={() => setRedeemOrder(o)}
-                      className="w-full flex items-center justify-between p-3 rounded-xl border border-border hover:border-primary/50 text-left transition-colors"
-                    >
-                      <div>
-                        <p className="font-medium">Order #{o.orderNumber}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {String(o.serviceType).replace(/_/g, ' ')} · {String(o.status).replace(/_/g, ' ')} · {format(new Date(o.createdAt), 'MMM d, h:mm a')}
-                        </p>
-                      </div>
-                      <span className="text-sm text-primary flex items-center gap-1">Apply <ArrowRight className="w-4 h-4" /></span>
-                    </button>
-                  ))
-                )}
-              </CardContent>
-            </Card>
-
-            <Button onClick={startNewOrder} className="w-full h-12 gap-2">
-              <Plus className="w-4 h-4" /> Create new walk-in order for this customer
-            </Button>
-            <p className="text-xs text-muted-foreground text-center">
-              Stays verified for 30 minutes. At payment you&apos;ll be able to apply the subscription without verifying again.
-            </p>
-          </>
-        )}
-      </div>
-    );
-  }
-
-  // ───────────────────────── search
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
+    <div className="mx-auto max-w-2xl space-y-4">
       <div>
-        <h1 className="text-2xl font-bold text-foreground">Subscriptions and vouchers</h1>
-        <p className="text-sm text-muted-foreground mt-1">Look up a subscription or a gift voucher by code or phone number, then start the order.</p>
+        <h1 className="text-2xl font-bold">Subscriptions</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Search by subscription code or customer phone, verify the customer, then apply their loads to an unpaid order.</p>
       </div>
-
-      {otpId && otpState && !otpState.verified && (
-        <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
-          <AlertTriangle className="w-4 h-4" />
-          Verification expired. Search and verify the customer again.
-        </div>
-      )}
 
       <div className="relative">
-        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
-          autoFocus
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Subscription code, gift voucher code (GV-...) or phone number"
-          className="pl-10 h-12"
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Subscription code or phone number"
+          className="h-12 pl-10"
         />
       </div>
 
-      {debounced.length >= 3 && !isGift && results === undefined && (
-        <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
+      {isGift && search.trim().length >= 5 && giftLoading && (
+        <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>
       )}
-
-      {debounced.length >= 3 && results && results.length === 0 && (
-        <div className="text-center py-10 text-muted-foreground">
-          <Repeat className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p className="text-sm">No subscription found for &ldquo;{debounced}&rdquo;.</p>
-        </div>
-      )}
-
-      {isGift && debounced.length >= 5 && giftResult === undefined && (
-        <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
-      )}
-
-      {isGift && giftResult && !giftResult.found && (
-        <div className="text-center py-10 text-muted-foreground">
-          <Repeat className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p className="text-sm">No gift voucher found for &ldquo;{debounced}&rdquo;. Check the code and try again.</p>
-        </div>
-      )}
-
-      {isGift && giftResult?.found && (
-        <div className="space-y-3">
-          <GiftVoucher voucher={giftResult.voucher} />
-          {giftResult.valid ? (
-            <>
-              <Button className="w-full h-12 text-base gap-2" onClick={() => startGiftOrder(giftResult.voucher.code)}>
-                <Plus className="w-5 h-5" />Start order with this voucher<ArrowRight className="w-5 h-5" />
-              </Button>
-              <p className="text-xs text-muted-foreground text-center">
-                Takes GHS {giftResult.voucher.discountValue} off a wash and dry order. It is used up when the payment is completed.
+      {isGift && giftResult?.code === search.trim() && (
+        <Card>
+          <CardContent className="flex items-center justify-between gap-3 p-4">
+            <div>
+              <p className="font-medium">{giftResult.voucher?.name || giftResult.code}</p>
+              <p className={`text-sm ${giftResult.valid ? "text-muted-foreground" : "text-destructive"}`}>
+                {giftResult.valid ? `${giftResult.voucher?.discountType || "Gift"} voucher` : giftResult.error || "Voucher is not valid"}
               </p>
-            </>
-          ) : (
-            <div className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-200 p-3 text-sm text-red-700">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              {giftResult.reason}
             </div>
-          )}
-        </div>
+            <Button disabled={!giftResult.valid} onClick={() => startGiftOrder(giftResult.code)}>Start order</Button>
+          </CardContent>
+        </Card>
       )}
 
-      {debounced.length >= 3 && results && results.length > 1 && (
-        <p className="text-sm text-muted-foreground">{results.length} subscriptions found. Pick the right one.</p>
-      )}
+      {searchError && <p className="flex items-center gap-2 text-sm text-destructive"><AlertCircle className="h-4 w-4" />{searchError}</p>}
+      {search.trim().length >= 3 && subscriptions === null && <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>}
+      {subscriptions?.length === 0 && !searchError && <p className="py-6 text-center text-sm text-muted-foreground">No active subscriptions found.</p>}
 
-      {(results ?? []).map((s: any) => {
-        const canUse = s.status === 'active' && s.validAtThisBranch;
-        return (
-          <div key={s._id} className="space-y-3">
-            <OwnedVoucher sub={s} titleMode="customer" />
-            <div className="wl-details rounded-xl border border-border bg-card p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs uppercase tracking-wider text-muted-foreground">Code</span>
-                <span className="font-mono text-2xl font-bold tracking-widest text-foreground">{s.code}</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                <div>
-                  <p className="text-xs text-muted-foreground">Phone</p>
-                  <p className="text-base font-medium text-foreground">{s.phoneNumber}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Bought</p>
-                  <p className="text-base font-medium text-foreground">{(s.paidAt ?? s.activatedAt ?? s.createdAt) ? format(new Date(s.paidAt ?? s.activatedAt ?? s.createdAt), 'MMM d, yyyy, h:mm a') : '-'}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">{s.status === 'expired' ? 'Expired' : 'Valid until'}</p>
-                  <p className="text-base font-medium text-foreground">{s.expiresAt ? format(new Date(s.expiresAt), 'MMM d, yyyy') : '-'}</p>
-                  {s.expiresAt && s.status === 'active' && Math.ceil((s.expiresAt - Date.now()) / 86400000) <= 7 ? (
-                    <p className="text-xs text-amber-600 font-medium">Expires soon</p>
-                  ) : null}
-                </div>
-              </div>
+      {subscriptions?.map((subscription) => (
+        <Card key={subscription.id}>
+          <CardContent className="flex items-center gap-3 p-4">
+            <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-semibold">{subscription.customerName}</p>
+              <p className="text-sm text-muted-foreground">{subscription.planName} · {subscription.loadsRemaining} of {subscription.loadsTotal} loads · {subscription.phoneNumber} · {subscription.code}</p>
+              {!subscription.validAtThisBranch && <p className="text-xs text-destructive">Not valid at this branch</p>}
             </div>
-            {!s.validAtThisBranch && (
-              <div className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-200 p-3 text-sm text-red-700">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                This subscription isn&apos;t valid at this branch.
-              </div>
-            )}
-            {s.status !== 'active' && s.validAtThisBranch && (
-              <div className="flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                {s.status === 'exhausted' ? 'All washes on this package have been used.' : s.status === 'expired' ? 'This package has expired.' : 'This package can\u2019t be used.'}
-              </div>
-            )}
-            <Button className="w-full h-12 text-base gap-2" disabled={!canUse} onClick={() => setVerifyFor(s)}>
-              <ShieldCheck className="w-5 h-5" />
-              {canUse ? 'Verify customer & use' : 'Can\u2019t be used'}
+            <Button
+              disabled={!subscription.validAtThisBranch || subscription.status !== "active" || subscription.loadsRemaining < 1}
+              onClick={() => {
+                setSelectedSubscription(subscription)
+                setVerificationOpen(true)
+                setRedemption(null)
+              }}
+            >
+              Redeem
             </Button>
-          </div>
-        );
-      })}
+          </CardContent>
+        </Card>
+      ))}
 
-      <SubscriptionVerifyDialog
-        stationToken={stationToken}
-        subscription={verifyFor}
-        onClose={() => setVerifyFor(null)}
-        onVerified={(id) => {
-          setVerifyFor(null);
-          setOtpId(id);
+      {selectedSubscription && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              {redemption ? "Subscription applied" : `Redeem ${selectedSubscription.code}`}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {redemption ? (
+              <div className="space-y-2 text-sm">
+                <p className="flex items-center gap-2 font-medium text-green-700"><CheckCircle2 className="h-4 w-4" />Paid with subscription</p>
+                <p>Order #{redemption.orderNumber} · {redemption.tokensUsed} loads used · {redemption.loadsRemaining} loads remaining</p>
+                <Button variant="outline" onClick={resetRedemption}>Done</Button>
+              </div>
+            ) : otpRequest ? (
+              <>
+                <p className="text-sm text-muted-foreground">A 4-digit code was sent to {otpRequest.maskedPhone}. It expires in {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}.</p>
+                <Input
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={otp}
+                  onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 4))}
+                  placeholder="Customer's 4-digit code"
+                />
+                <form onSubmit={handleOrderSearch} className="flex gap-2">
+                  <Input value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Order number, customer, or phone" />
+                  <Button type="submit" disabled={ordersLoading || orderSearch.trim().length < 2}>
+                    {ordersLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}
+                  </Button>
+                </form>
+                {ordersError && <p className="text-sm text-destructive">{ordersError}</p>}
+                <div className="space-y-2">
+                  {eligibleOrders.filter((order) => order.paymentStatus !== "paid" && order.status !== "cancelled").map((order) => (
+                    <div key={order.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
+                      <div>
+                        <p className="font-medium">Order #{order.orderNumber}</p>
+                        <p className="text-xs text-muted-foreground">{order.customer.name} · {order.status.replace(/_/g, " ")} · ₵{(order.finalPricePesewas / 100).toFixed(2)}</p>
+                      </div>
+                      <Button size="sm" disabled={otp.length !== 4 || secondsLeft === 0 || redeemingOrderId !== null} onClick={() => void handleRedeem(order)}>
+                        {redeemingOrderId === order.id ? <Loader2 className="h-4 w-4 animate-spin" /> : "Apply"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">Verify an attendant PIN to send a one-time code to the customer.</p>
+            )}
+            {!redemption && <Button variant="ghost" size="sm" onClick={resetRedemption}>Cancel</Button>}
+          </CardContent>
+        </Card>
+      )}
+
+      <RestActionVerification
+        open={verificationOpen}
+        actionType="send a subscription verification code"
+        onCancel={() => {
+          setVerificationOpen(false)
+          setSelectedSubscription(null)
         }}
+        onVerified={(id, pin) => { void handlePinVerified(id, pin) }}
       />
     </div>
-  );
+  )
 }
-
-export default SubscriptionsContent;

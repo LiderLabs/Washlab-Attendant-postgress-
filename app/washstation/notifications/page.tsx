@@ -1,9 +1,6 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery, useMutation } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
-import { Id } from "@jordan6699/washlab-backend/dataModel"
+import { useState, useCallback, useEffect } from 'react';
 import { WashStationLayout } from "@/components/washstation/WashStationLayout"
 import { useStationSession } from "@/hooks/useStationSession"
 import {
@@ -35,6 +32,7 @@ import {
   Package,
 } from "lucide-react"
 import { toast } from "sonner"
+import { fetchApi } from '@/lib/api-client'
 import {
   Dialog,
   DialogContent,
@@ -47,28 +45,59 @@ import { EmptyState } from "@/components/washstation/EmptyState"
 import { LoadingSpinner } from "@/components/washstation/LoadingSpinner"
 import Link from "next/link"
 
+interface StationNotification {
+  _id: string;
+  title: string;
+  message: string;
+  type: string;
+  priority: string;
+  entityType: string | null;
+  entityId: string | null;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+  actionUrl?: string;
+  actionLabel?: string;
+}
+
+type StationNotificationResponse = Omit<StationNotification, '_id'> & { id: string };
+
 export default function NotificationsPage() {
   const { stationToken } = useStationSession()
   const [typeFilter, setTypeFilter] = useState<string>("all")
   const [readFilter, setReadFilter] = useState<string>("all")
-  const [selectedNotification, setSelectedNotification] = useState<any>(null)
+  const [selectedNotification, setSelectedNotification] = useState<StationNotification | null>(null)
+  const [allNotifications, setAllNotifications] = useState<StationNotification[]>([])
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
-  const allNotifications =
-    useQuery(
-      (api.stations as any).getStationNotifications,
-      stationToken ? { stationToken, limit: 100 } : "skip"
-    ) ?? []
+  const refreshNotifications = useCallback(async () => {
+    if (!stationToken) return
+    try {
+      const [notifications, unread] = await Promise.all([
+        fetchApi<StationNotificationResponse[]>('/v1/station/notifications?limit=100'),
+        fetchApi<{ unreadCount: number }>('/v1/station/notifications/unread-count'),
+      ])
+      setAllNotifications(notifications.map(({ id, ...notification }) => ({
+        ...notification,
+        _id: id,
+      })))
+      setUnreadCount(unread.unreadCount)
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load notifications')
+    } finally {
+      setIsLoading(false)
+    }
+  }, [stationToken])
 
-  const unreadCount =
-    useQuery(
-      (api.stations as any).getStationUnreadCount,
-      stationToken ? { stationToken } : "skip"
-    ) ?? 0
-
-  const markAsRead = useMutation((api.stations as any).markStationNotificationAsRead)
-  const markAllAsRead = useMutation(
-    (api.stations as any).markAllStationNotificationsAsRead
-  )
+  useEffect(() => {
+    if (!stationToken) return
+    void refreshNotifications()
+    const intervalId = window.setInterval(() => { void refreshNotifications() }, 10_000)
+    return () => window.clearInterval(intervalId)
+  }, [stationToken, refreshNotifications])
 
   // Filter notifications
   const filteredNotifications = allNotifications.filter((notification: any) => {
@@ -80,25 +109,27 @@ export default function NotificationsPage() {
     return matchesType && matchesRead
   })
 
-  const handleMarkAsRead = async (
-    notificationId: Id<"notifications"> | string
-  ) => {
+  const handleMarkAsRead = async (notificationId: string) => {
     if (!stationToken) return
     try {
-      await markAsRead({ stationToken, notificationId: notificationId as any })
+      await fetchApi(`/v1/station/notifications/${encodeURIComponent(notificationId)}/read`, {
+        method: 'POST',
+      })
+      await refreshNotifications()
       toast.success("Marked as read")
     } catch (error) {
-      toast.error("Failed to mark as read")
+      toast.error(error instanceof Error ? error.message : "Failed to mark as read")
     }
   }
 
   const handleMarkAllAsRead = async () => {
     if (!stationToken) return
     try {
-      await markAllAsRead({ stationToken })
+      await fetchApi('/v1/station/notifications/read-all', { method: 'POST' })
+      await refreshNotifications()
       toast.success("All notifications marked as read")
     } catch (error) {
-      toast.error("Failed to mark all as read")
+      toast.error(error instanceof Error ? error.message : "Failed to mark all as read")
     }
   }
 
@@ -160,10 +191,6 @@ export default function NotificationsPage() {
     }
   }
 
-  const isSystemNotification = (notification: any) => {
-    return notification.recipientId === "all"
-  }
-
   if (!stationToken) {
     return (
       <WashStationLayout title='Notifications'>
@@ -172,7 +199,7 @@ export default function NotificationsPage() {
     )
   }
 
-  if (allNotifications === undefined) {
+  if (isLoading) {
     return (
       <WashStationLayout title='Notifications'>
         <LoadingSpinner text='Loading notifications...' />
@@ -183,6 +210,7 @@ export default function NotificationsPage() {
   return (
     <WashStationLayout title='Notifications'>
       <div className='space-y-6'>
+        {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
         {/* Header */}
         <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-4'>
           <div>

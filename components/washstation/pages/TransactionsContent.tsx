@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -19,20 +19,17 @@ import {
   Filter,
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
 import { useStationSession } from '@/hooks/useStationSession';
 import { LoadingSpinner } from '@/components/washstation/LoadingSpinner';
+import { fetchApi } from '@/lib/api-client';
 
 interface Transaction {
+  id: string;
   orderId: string;
   orderCode: string;
   amount: number;
   paymentMethod: string;
-  orderType: 'walk_in' | 'online';
   status: string;
-  staffId?: string;
-  staffName: string;
   verifiedAt: number;
   customerPhone: string;
   customerName: string;
@@ -42,19 +39,14 @@ interface Transaction {
 export function TransactionsContent() {
   const { stationToken, isSessionValid } = useStationSession();
   const [filter, setFilter] = useState<'all' | 'cash' | 'card' | 'mobile_money'>('all');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'walk_in' | 'online'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [startDate, setStartDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0]);
-
-  const clearDateRange = () => {
-    setStartDate('');
-    setEndDate('');
-  };
+  const [stationTransactions, setStationTransactions] = useState<Transaction[] | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const handleClearFilters = () => {
     setFilter('all');
-    setTypeFilter('all');
     setSearchQuery('');
     const today = new Date().toISOString().split('T')[0];
     setStartDate(today);
@@ -66,14 +58,49 @@ export function TransactionsContent() {
     ? new Date(endDate).getTime() + 24 * 60 * 60 * 1000 - 1
     : undefined;
 
-  const stationTransactions = useQuery(
-    api.stations.getStationTransactions,
-    stationToken
-      ? { stationToken, startDate: startTimestamp, endDate: endTimestamp }
-      : "skip"
-  ) as Transaction[] | undefined;
+  useEffect(() => {
+    if (!stationToken) return;
 
-  const transactionsToDisplay = stationTransactions || [];
+    let active = true;
+    const params = new URLSearchParams({ limit: '100' });
+    if (startTimestamp !== undefined) params.set('startDate', new Date(startTimestamp).toISOString());
+    if (endTimestamp !== undefined) params.set('endDate', new Date(endTimestamp).toISOString());
+
+    fetchApi<Array<{
+      id: string;
+      orderId: string | null;
+      orderNumber: string | null;
+      customerName: string | null;
+      customerPhoneNumber: string | null;
+      amountPesewas: string;
+      method: string;
+      status: string;
+      createdAt: string;
+    }>>(`/v1/station/transactions?${params.toString()}`)
+      .then((items) => {
+        if (!active) return;
+        setStationTransactions(items.map((item) => ({
+          id: item.id,
+          orderId: item.orderId || item.id,
+          orderCode: item.orderNumber || '—',
+          amount: Number(item.amountPesewas) / 100,
+          paymentMethod: item.method,
+          status: item.status,
+          verifiedAt: new Date(item.createdAt).getTime(),
+          customerPhone: item.customerPhoneNumber || '',
+          customerName: item.customerName || 'Walk-in customer',
+          createdAt: new Date(item.createdAt).getTime(),
+        })));
+        setLoadError(null);
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load transactions');
+      });
+
+    return () => { active = false; };
+  }, [stationToken, startTimestamp, endTimestamp]);
+
+  const transactionsToDisplay = stationToken ? stationTransactions || [] : [];
   const isLoadingTransactions =
     stationToken !== null && stationTransactions === undefined;
 
@@ -107,7 +134,6 @@ export function TransactionsContent() {
       if (filter === 'card' && !['card', 'hubtel'].includes(txn.paymentMethod)) return false;
       if (filter === 'mobile_money' && !['mobile_money', 'momo'].includes(txn.paymentMethod)) return false;
     }
-    if (typeFilter !== 'all' && txn.orderType !== typeFilter) return false;
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
       return (
@@ -181,21 +207,6 @@ export function TransactionsContent() {
               </Select>
             </div>
 
-            {/* Order Type */}
-            <div className="w-[130px] space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Order Type</label>
-              <Select value={typeFilter} onValueChange={(value) => setTypeFilter(value as typeof typeFilter)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="All Types" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Types</SelectItem>
-                  <SelectItem value="walk_in">Walk-in</SelectItem>
-                  <SelectItem value="online">Online</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
             {/* Start Date */}
             <div className="w-[140px] space-y-1">
               <label className="text-xs font-medium text-muted-foreground">Start Date</label>
@@ -226,6 +237,7 @@ export function TransactionsContent() {
       </Card>
 
       {/* Transactions Table */}
+      {loadError && <p className="mb-3 text-sm text-destructive">{loadError}</p>}
       <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full">
@@ -235,20 +247,19 @@ export function TransactionsContent() {
                 <th className="text-left px-4 md:px-6 py-4 text-xs font-medium text-muted-foreground uppercase">Customer</th>
                 <th className="text-left px-4 md:px-6 py-4 text-xs font-medium text-muted-foreground uppercase">Payment</th>
                 <th className="text-left px-4 md:px-6 py-4 text-xs font-medium text-muted-foreground uppercase">Amount</th>
-                <th className="text-left px-4 md:px-6 py-4 text-xs font-medium text-muted-foreground uppercase">Staff</th>
                 <th className="text-left px-4 md:px-6 py-4 text-xs font-medium text-muted-foreground uppercase">Time</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {isLoadingTransactions ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-muted-foreground">
+                  <td colSpan={5} className="px-6 py-12 text-center text-muted-foreground">
                     Loading transactions...
                   </td>
                 </tr>
               ) : filteredTransactions.length > 0 ? (
                 filteredTransactions.map((txn) => (
-                  <tr key={txn.orderId} className="hover:bg-muted/30 transition-colors">
+                  <tr key={txn.id} className="hover:bg-muted/30 transition-colors">
                     <td className="px-4 md:px-6 py-4 font-medium text-foreground">{txn.orderCode}</td>
                     <td className="px-4 md:px-6 py-4">
                       <div>
@@ -265,7 +276,6 @@ export function TransactionsContent() {
                     <td className="px-4 md:px-6 py-4">
                       <span className="font-semibold text-foreground">₵{txn.amount.toFixed(2)}</span>
                     </td>
-                    <td className="px-4 md:px-6 py-4 text-sm text-muted-foreground">{txn.staffName}</td>
                     <td className="px-4 md:px-6 py-4 text-sm text-muted-foreground">
                       {format(new Date(txn.verifiedAt || txn.createdAt), 'MMM d, h:mm a')}
                     </td>
@@ -273,7 +283,7 @@ export function TransactionsContent() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-muted-foreground">
+                  <td colSpan={5} className="px-6 py-12 text-center text-muted-foreground">
                     No transactions found
                   </td>
                 </tr>

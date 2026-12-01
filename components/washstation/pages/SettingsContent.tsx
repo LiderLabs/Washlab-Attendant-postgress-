@@ -2,9 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { useTheme } from 'next-themes';
-import { useQuery } from "convex/react"
-import { api } from "@jordan6699/washlab-backend/api"
 import { useStationSession } from "@/hooks/useStationSession"
+import { fetchApi } from "@/lib/api-client"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -13,7 +12,6 @@ import {
   Bell,
   Moon,
   Sun,
-  Shield,
   RefreshCw,
   HardDrive,
    Volume2,
@@ -26,40 +24,28 @@ export function SettingsContent() {
   const { theme, setTheme } = useTheme()
   const { stationToken, sessionData } = useStationSession()
 
-  const stationInfo = useQuery(
-    // @ts-ignore
-    api.stations.getStationInfo,
-    stationToken ? { stationToken } : "skip"
-  ) as
-    | {
-        branchId: string
-        branchName: string
-        pricingPerKg: number
-        deliveryFee: number
-        terminalId?: string
-        deviceId: string
-        loggedInAt: number
-      }
-    | undefined
+  const [stationInfo, setStationInfo] = useState<{
+    branchId: string
+    branchName: string
+    terminalId: string | null
+    deviceId: string
+    loggedInAt: string
+  } | null>(null)
+
+  useEffect(() => {
+    if (!stationToken) return
+    let active = true
+    fetchApi<NonNullable<typeof stationInfo>>("/v1/station/info")
+      .then((info) => { if (active) setStationInfo(info) })
+      .catch((error: unknown) => console.error("Unable to load station settings:", error))
+    return () => { active = false }
+  }, [stationToken])
 
   const [branchOnline, setBranchOnline] = useState(true)
-  const [darkMode, setDarkMode] = useState(theme === "dark")
+  const darkMode = theme === "dark"
   const [notifications, setNotifications] = useState(true)
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [autoRefresh, setAutoRefresh] = useState(true)
-
-  useEffect(() => {
-    if (typeof window === "undefined") return
-
-    const storedStatus = sessionStorage.getItem("washlab_branch_status")
-    if (storedStatus) {
-      setBranchOnline(storedStatus === "online")
-    }
-
-    if (theme) {
-      setDarkMode(theme === "dark")
-    }
-  }, [theme])
 
   const toggleBranchStatus = () => {
     const newStatus = !branchOnline
@@ -74,7 +60,6 @@ export function SettingsContent() {
   }
 
   const toggleDarkMode = (checked: boolean) => {
-    setDarkMode(checked)
     setTheme(checked ? "dark" : "light")
     toast.success(`Switched to ${checked ? "dark" : "light"} mode`)
   }

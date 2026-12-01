@@ -17,9 +17,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { formatDistanceToNow } from 'date-fns';
 import { useStationSession } from '@/hooks/useStationSession';
-import { useMutation, useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
 import { useToast } from '@/hooks/use-toast';
+import { fetchApi } from '@/lib/api-client';
 
 interface AttendanceInfo {
   _id: string;
@@ -44,7 +43,6 @@ const WashStationHeader = ({
   title, 
   branchName = 'Academic city',
   activeAttendances = [],
-  pendingCount = 0,
   onNotificationClick,
   onMenuClick
 }: HeaderProps) => {
@@ -52,31 +50,41 @@ const WashStationHeader = ({
   const pathname = usePathname();
   const isNewOrderPage = pathname === '/washstation/new-order';
   const { stationToken, clearSession } = useStationSession();
-  const logoutStation = useMutation(api.stations.logoutStation);
+  const [unreadCount, setUnreadCount] = useState(0);
   const { toast } = useToast();
+  const displayedUnreadCount = stationToken ? unreadCount : 0;
 
-  // Get unread notification count from backend
-  const unreadCount = useQuery(
-    api.stations.getStationUnreadCount,
-    stationToken ? { stationToken } : 'skip'
-  ) ?? 0;
+  useEffect(() => {
+    if (!stationToken) return;
+
+    let active = true;
+    const loadUnreadCount = async () => {
+      try {
+        const result = await fetchApi<{ unreadCount: number }>('/v1/station/notifications/unread-count');
+        if (active) setUnreadCount(result.unreadCount);
+      } catch (error) {
+        console.error('Unable to load unread notification count:', error);
+      }
+    };
+
+    void loadUnreadCount();
+    const interval = window.setInterval(loadUnreadCount, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [stationToken]);
 
   const handleSignOut = async () => {
     try {
-      // Clear session first to stop queries from executing
-      clearSession();
-      
-      // Then try to logout on server if we have a token
       if (stationToken) {
         try {
-          await logoutStation({ stationToken });
+          await fetchApi('/v1/station/logout', { method: 'POST' });
         } catch (error) {
-          // Ignore server logout errors - we're already logged out locally
-          console.warn('Server logout error (ignored):', error);
+          console.warn('Server logout failed:', error);
         }
       }
-      
-      // Redirect immediately
+      clearSession();
       router.push('/login');
       
       toast({
@@ -211,9 +219,9 @@ const WashStationHeader = ({
           aria-label="Notifications"
         >
           <Bell className="w-5 h-5 text-muted-foreground" />
-          {unreadCount > 0 && (
+          {displayedUnreadCount > 0 && (
             <span className="absolute -top-1 -right-1 w-5 h-5 bg-destructive text-destructive-foreground text-xs rounded-full flex items-center justify-center font-bold">
-              {unreadCount > 9 ? '9+' : unreadCount}
+              {displayedUnreadCount > 9 ? '9+' : displayedUnreadCount}
             </span>
           )}
         </button>

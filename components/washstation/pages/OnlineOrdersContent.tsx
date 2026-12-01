@@ -6,21 +6,56 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useStationSession } from "@/hooks/useStationSession"
-import { usePaginatedQuery, useMutation, useQuery } from "convex/react"
-import { api } from "@jordan6699/washlab-backend/api"
-import { Id } from "@jordan6699/washlab-backend/dataModel"
+import { fetchApi } from "@/lib/api-client"
 import {
-  Search, Phone, Mail, Minus, Plus, Scale, Package,
-  ShoppingBag, Trash2, MessageSquare, ArrowRight,
-  User, ChevronLeft, ArrowLeft,
+  Search, Phone, Mail, Scale, Package, Trash2, MessageSquare,
+  ArrowRight, User, ArrowLeft,
 } from "lucide-react"
 import { toast } from "sonner"
 import { LoadingSpinner } from "@/components/washstation/LoadingSpinner"
-import { ActionVerification } from "@/components/washstation/ActionVerification"
+import { RestActionVerification } from "@/components/washstation/RestActionVerification"
 
-const SERVICE_PRICE_PER_LOAD: Record<string, number> = {}
 const KG_PER_LOAD = 8
 const WHITES_EXTRA_LOAD = 0 // Attendant manually adds extra load if needed
+
+interface OnlineOrder {
+  _id: string
+  orderNumber: string
+  status: string
+  serviceType: string
+  weightKg: number | null
+  itemCount: number | null
+  estimatedWeight: number
+  extraWashLoads: number
+  extraDryLoads: number
+  whitesSeparate: boolean
+  notes: string | null
+  customerNotes?: string
+  specialInstructions?: string
+  isDelivery: boolean
+  deliveryAddress: string | null
+  deliveryHall: string | null
+  deliveryRoom: string | null
+  deliveryFeePesewas: number
+  basePricePesewas: number
+  discountPesewas: number
+  finalPricePesewas: number
+  finalPrice: number
+  totalPrice: number
+  createdAt: number
+  customer: { name: string; phoneNumber: string; email: string | null; _id?: string }
+}
+
+interface ServiceOption {
+  id: string
+  _id: string
+  name: string
+  code: string
+  price: number
+  extraWashPrice?: number
+  extraDryPrice?: number
+  showOnCustomerSide: boolean
+}
 
 export function OnlineOrdersContent() {
   const router = useRouter()
@@ -30,9 +65,9 @@ export function OnlineOrdersContent() {
   // Two-step mobile flow: "queue" | "detail"
   const [mobileView, setMobileView] = useState<"queue" | "detail">("queue")
 
-  const [selectedOrder, setSelectedOrder] = useState<any | null>(null)
+  const [selectedOrder, setSelectedOrder] = useState<OnlineOrder | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
-  const [showRejectVerification, setShowRejectVerification] = useState(false)
+  const [verificationAction, setVerificationAction] = useState<"checkin" | "cancel" | null>(null)
 
   const [weight, setWeight] = useState<string>("")
   const [laundryBags, setLaundryBags] = useState(1)
@@ -42,38 +77,89 @@ export function OnlineOrdersContent() {
   const [extraDryLoads, setExtraDryLoads] = useState(0)
   const [overriddenServiceType, setOverriddenServiceType] = useState<string | null>(null)
 
-  const activeBagNumbers =
-    useQuery(api.stations.getActiveBagNumbers, stationToken ? { stationToken } : "skip") ?? []
+  const [activeBagNumbers, setActiveBagNumbers] = useState<string[]>([])
+  const [allOrders, setAllOrders] = useState<OnlineOrder[]>([])
+  const [branchInfo, setBranchInfo] = useState<{ deliveryFee: number } | null>(null)
+  const [branchServices, setBranchServices] = useState<ServiceOption[]>([])
+  const [isLoadingOrders, setIsLoadingOrders] = useState(true)
 
-  const allOnlineOrdersResult = usePaginatedQuery(
-    api.stations.getStationOrders,
-    stationToken ? { stationToken, orderType: "online" as any } : "skip",
-    { initialNumItems: 50 }
-  )
+  useEffect(() => {
+    if (!stationToken || !isSessionValid) return
+    let active = true
+    const loadOrders = async () => {
+      try {
+        const [ordersResult, bagNumbers, info, services] = await Promise.all([
+          fetchApi<{ items: Array<{
+            id: string;
+            orderNumber: string;
+            status: string;
+            serviceType: string;
+            weightKg: number | null;
+            itemCount: number | null;
+            extraWashLoads: number;
+            extraDryLoads: number;
+            whitesSeparate: boolean;
+            notes: string | null;
+            isDelivery: boolean;
+            deliveryAddress: string | null;
+            deliveryHall: string | null;
+            deliveryRoom: string | null;
+            deliveryFeePesewas: number;
+            basePricePesewas: number;
+            discountPesewas: number;
+            finalPricePesewas: number;
+            placedAt: string;
+            customer: { name: string; phoneNumber: string; email: string | null };
+          }>; nextCursor: string | null }>('/v1/station/orders?orderType=online&limit=100'),
+          fetchApi<string[]>('/v1/station/orders/bag-numbers?limit=100'),
+          fetchApi<{ deliveryFeePesewas: string }>('/v1/station/info'),
+          fetchApi<Array<{
+            id: string;
+            name: string;
+            code: string;
+            pricePesewas: string;
+            extraWashPricePesewas: string | null;
+            extraDryPricePesewas: string | null;
+          }>>('/v1/station/services?limit=100'),
+        ])
+        if (!active) return
+        setAllOrders(ordersResult.items.map((order) => ({
+          ...order,
+          _id: order.id,
+          createdAt: new Date(order.placedAt).getTime(),
+          estimatedWeight: order.weightKg || 5,
+          finalPrice: order.finalPricePesewas / 100,
+          totalPrice: order.basePricePesewas / 100,
+          customer: { ...order.customer, _id: '' },
+        })))
+        setActiveBagNumbers(bagNumbers)
+        setBranchInfo({ deliveryFee: Number(info.deliveryFeePesewas) / 100 })
+        setBranchServices(services.map((service) => ({
+          ...service,
+          _id: service.id,
+          price: Number(service.pricePesewas) / 100,
+          extraWashPrice: service.extraWashPricePesewas ? Number(service.extraWashPricePesewas) / 100 : undefined,
+          extraDryPrice: service.extraDryPricePesewas ? Number(service.extraDryPricePesewas) / 100 : undefined,
+          showOnCustomerSide: true,
+        })))
+      } catch (error) {
+        if (active) toast.error(error instanceof Error ? error.message : "Unable to load online orders")
+      } finally {
+        if (active) setIsLoadingOrders(false)
+      }
+    }
 
-  const pendingOrders = (allOnlineOrdersResult.results || [])
+    void loadOrders()
+    const interval = window.setInterval(loadOrders, 10_000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [stationToken, isSessionValid])
+
+  const pendingOrders = allOrders
     .filter(o => o.status === "pending_dropoff" || o.status === "pending")
     .sort((a, b) => a.createdAt - b.createdAt)
-
-  const allOrders = allOnlineOrdersResult.results || []
-  const isLoadingOrders = allOnlineOrdersResult.status === "LoadingFirstPage"
-
-  const checkInOrder = useMutation(api.stations.checkInOnlineOrder)
-  const cancelOrder = useMutation(api.stations.cancelOnlineOrder)
-
-  const branchInfo = useQuery(
-    (api as any).stations.getStationInfo,
-    stationToken ? { stationToken } : "skip"
-  ) as { pricingPerKg: number; deliveryFee: number } | undefined
-
-  const branchServices = useQuery(
-    (api as any).admin.getBranchServices,
-    (selectedOrder?.branchId || (branchInfo as any)?.branchId) ? { branchId: selectedOrder?.branchId || (branchInfo as any).branchId } : "skip"
-  ) ?? []
-  const activeMachines = useQuery(
-    (api as any).branchMachines.getActiveMachines,
-    (selectedOrder?.branchId || (branchInfo as any)?.branchId) ? { branchId: selectedOrder?.branchId || (branchInfo as any).branchId } : "skip"
-  ) ?? []
 
   // Restore draft on return from payment
   useEffect(() => {
@@ -92,9 +178,9 @@ export function OnlineOrdersContent() {
       setNotes(n)
       setMobileView("detail")
     } catch {}
-  }, [searchParams, isLoadingOrders, allOrders.length])
+  }, [searchParams, isLoadingOrders, allOrders])
 
-  const handleSelectOrder = (order: any) => {
+  const handleSelectOrder = (order: OnlineOrder) => {
     setSelectedOrder(order)
     setWeight("")
     setLaundryBags(1)
@@ -111,27 +197,45 @@ export function OnlineOrdersContent() {
   }
 
   const handleRejectClick = () => {
-    if (selectedOrder) setShowRejectVerification(true)
+    if (selectedOrder) setVerificationAction("cancel")
   }
 
-  const handleRejectConfirm = async (
-    attendantId: Id<"attendants">,
-    verificationId: Id<"biometricVerifications">
-  ) => {
+  const handleActionVerified = async (attendantId: string) => {
     if (!selectedOrder || !stationToken) { toast.error("Please select an order"); return }
     try {
-      await cancelOrder({
-        stationToken,
-        orderId: selectedOrder._id,
-        verificationId,
-        reason: "Order rejected by attendant",
-      })
-      toast.success("Order cancelled successfully")
-      setShowRejectVerification(false)
-      setSelectedOrder(null)
-      setMobileView("queue")
+      if (verificationAction === "cancel") {
+        await fetchApi(`/v1/station/orders/${selectedOrder._id}/cancel`, {
+          method: "POST",
+          body: { attendantId, reason: "Order rejected by attendant" },
+        })
+        toast.success("Order cancelled successfully")
+        setSelectedOrder(null)
+        setMobileView("queue")
+      } else if (verificationAction === "checkin") {
+        await fetchApi(`/v1/station/orders/${selectedOrder._id}/check-in`, {
+          method: "POST",
+          body: {
+            attendantId,
+            weightKg: numWeight,
+            itemCount: laundryBags || 1,
+            bagNumber: bagCardNumber,
+            notes: notes || undefined,
+            serviceType: overriddenServiceType || undefined,
+            extraWashLoads: extraWashLoads > 0 ? extraWashLoads : undefined,
+            extraDryLoads: extraDryLoads > 0 ? extraDryLoads : undefined,
+          },
+        })
+        const orderId = selectedOrder._id
+        toast.success("Proceeding to payment.")
+        sessionStorage.setItem(`checkin_draft_${orderId}`, JSON.stringify({ weight: numWeight, laundryBags, bagCardNumber, notes }))
+        setSelectedOrder(null)
+        setMobileView("queue")
+        router.push(`/washstation/payment?orderId=${orderId}`)
+      }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to cancel order")
+      toast.error(error instanceof Error ? error.message : "Unable to update order")
+    } finally {
+      setVerificationAction(null)
     }
   }
 
@@ -151,20 +255,19 @@ export function OnlineOrdersContent() {
   }
 
   const getPricePerLoad = (serviceType: string): number => {
-    const match = (branchServices as any[]).find(s => s.code === serviceType)
-    if (match) return match.price ?? match.basePrice ?? 50
-    const anyService = (branchServices as any[])[0]
-    return anyService?.price ?? 50
+    const match = branchServices.find(service => service.code === serviceType)
+    if (match) return match.price
+    return branchServices[0]?.price ?? 50
   }
 
   const getExtraWashPrice = (): number => {
     const serviceCode = selectedOrder?.serviceType === "wash_and_dry" ? "wash_and_dry" : "wash_only"
-    const match = (branchServices as any[]).find(s => s.code === serviceCode)
+    const match = branchServices.find(service => service.code === serviceCode)
     return match?.extraWashPrice ?? getPricePerLoad(serviceCode)
   }
   const getExtraDryPrice = (): number => {
     const serviceCode = selectedOrder?.serviceType === "wash_and_dry" ? "wash_and_dry" : "dry_only"
-    const match = (branchServices as any[]).find(s => s.code === serviceCode)
+    const match = branchServices.find(service => service.code === serviceCode)
     return match?.extraDryPrice ?? getPricePerLoad(serviceCode)
   }
 
@@ -174,7 +277,7 @@ export function OnlineOrdersContent() {
     if (!selectedOrder || numWeight <= 0) {
       return { numberOfLoads: 0, whitesExtraLoad: 0, totalLoads: 0, pricePerLoad: 0, basePrice: 0, deliveryFee: 0, extraWashCost: 0, extraDryCost: 0, total: selectedOrder?.finalPrice || 0 }
     }
-    const serviceType = selectedOrder.serviceType || "wash_and_dry"
+    const serviceType = overriddenServiceType || selectedOrder.serviceType || "wash_and_dry"
     const selectedMachine = null
     const baseWashPrice = getPricePerLoad("wash_only")
     const dryPrice = getPricePerLoad("dry_only")
@@ -198,7 +301,7 @@ export function OnlineOrdersContent() {
 
   const pricing = getPricingBreakdown()
 
-  const handleProceedToPayment = async () => {
+  const handleProceedToPayment = () => {
     if (!selectedOrder || !stationToken) { toast.error("Please select an order"); return }
     if (numWeight <= 0) { toast.error("Please enter the actual weight"); return }
     if (!bagCardNumber) { toast.error("Please select a bag card number"); return }
@@ -207,28 +310,7 @@ export function OnlineOrdersContent() {
       toast.error(`Bag number ${bagCardNumber} is already in use`)
       return
     }
-    const orderId = selectedOrder._id
-    try {
-      if (selectedOrder.status !== "checked_in") {
-        await (checkInOrder as any)({
-          stationToken,
-          orderId,
-          actualWeight: numWeight,
-          itemCount: laundryBags || 1,
-          bagCardNumber,
-          notes: notes || undefined,
-          extraWashLoads: extraWashLoads > 0 ? extraWashLoads : undefined,
-          extraDryLoads: extraDryLoads > 0 ? extraDryLoads : undefined,
-        } as Parameters<typeof checkInOrder>[0])
-      }
-      toast.success("Proceeding to payment.")
-      sessionStorage.setItem(`checkin_draft_${orderId}`, JSON.stringify({ weight: numWeight, laundryBags, bagCardNumber, notes }))
-      setSelectedOrder(null)
-      setMobileView("queue")
-      router.push(`/washstation/payment?orderId=${orderId}`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to check in order")
-    }
+    setVerificationAction("checkin")
   }
 
   const getTimeAgo = (timestamp: number) => {
@@ -242,8 +324,6 @@ export function OnlineOrdersContent() {
     const m: Record<string, string> = { wash_only: "Wash Only", wash_and_dry: "Wash & Dry", wash_and_fold: "Wash & Fold", dry_only: "Dry Only" }
     return m[serviceType] || serviceType.replace(/_/g, " ")
   }
-
-  const totalVolume = pendingOrders.reduce((acc, o) => acc + (o.estimatedWeight || 5), 0)
 
   const takenNumbers = new Set(activeBagNumbers)
   const availableNumbers: string[] = []
@@ -534,7 +614,7 @@ export function OnlineOrdersContent() {
         </div>
 
         {/* Service Override */}
-        {(branchServices as any[]).length > 0 && (
+        {branchServices.length > 0 && (
           <div className="bg-card border border-border rounded-xl p-4">
             <div className="flex items-center justify-between mb-1">
               <h3 className="font-semibold text-sm text-foreground">Service Override <span className="text-xs font-normal text-muted-foreground">(attendant only)</span></h3>
@@ -548,7 +628,7 @@ export function OnlineOrdersContent() {
               Switch to any service including staff-only ones. Original: <strong>{getServiceName(selectedOrder.serviceType)}</strong>
             </p>
             <div className="flex flex-wrap gap-2">
-              {(branchServices as any[]).map((svc: any) => {
+              {branchServices.map((svc) => {
                 const isActive = (overriddenServiceType || selectedOrder.serviceType) === svc.code
                 return (
                   <button
@@ -556,7 +636,7 @@ export function OnlineOrdersContent() {
                     onClick={() => setOverriddenServiceType(svc.code === selectedOrder.serviceType ? null : svc.code)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium border-2 transition-all ${isActive ? "border-primary bg-primary/10 text-primary" : "border-border bg-muted text-muted-foreground"}`}
                   >
-                    {svc.name} · ₵{(svc.price ?? svc.basePrice ?? 0).toFixed(2)}
+                    {svc.name} · ₵{svc.price.toFixed(2)}
                     {!svc.showOnCustomerSide && <span className="ml-1 opacity-60">(staff)</span>}
                   </button>
                 )
@@ -584,12 +664,6 @@ export function OnlineOrdersContent() {
               <div className="flex justify-between items-center bg-yellow-50 border border-yellow-200 rounded-lg px-3 py-2">
                 <span className="text-yellow-800 font-medium text-sm">⚠️ Whites Separate</span>
                 <span className="text-yellow-800 font-medium text-sm">+1 extra load</span>
-              </div>
-            )}
-            {(selectedOrder as any).mixWithColors && (
-              <div className="flex justify-between items-center bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
-                <span className="text-blue-800 font-medium text-sm">🎨 Mix with Colors</span>
-                <span className="text-blue-800 font-medium text-sm">Wash together</span>
               </div>
             )}
             <div className="flex justify-between">
@@ -703,12 +777,11 @@ export function OnlineOrdersContent() {
       {QueuePanel}
       {DetailPanel}
 
-      <ActionVerification
-        open={showRejectVerification}
-        onCancel={() => setShowRejectVerification(false)}
-        onVerified={handleRejectConfirm}
-        actionType="cancel_order"
-        orderId={selectedOrder?._id}
+      <RestActionVerification
+        open={verificationAction !== null}
+        onCancel={() => setVerificationAction(null)}
+        onVerified={(attendantId) => { void handleActionVerified(attendantId) }}
+        actionType={verificationAction === "cancel" ? "cancel the order" : "check in the order"}
       />
     </div>
   )

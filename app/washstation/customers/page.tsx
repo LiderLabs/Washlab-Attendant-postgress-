@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { WashStationLayout } from '@/components/washstation/WashStationLayout';
 import { useStationSession } from '@/hooks/useStationSession';
 import { useStationCustomers } from '@/hooks/useStationCustomers';
@@ -9,29 +9,85 @@ import { EmptyState } from '@/components/washstation/EmptyState';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Search, User, Phone, Mail, Plus, Star, Clock, CheckCircle, ChevronDown, ChevronUp, CreditCard } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
+import { fetchApi } from '@/lib/api-client';
 
-function CustomerCard({ customer, stationToken }: { customer: any, stationToken: string | null }) {
+interface CustomerOrder {
+  id: string;
+  orderNumber: string;
+  status: string;
+  serviceType: string;
+  finalPricePesewas: number;
+  paymentStatus: string;
+  bagNumber: string | null;
+  placedAt: string;
+  customer: { id: string };
+}
+
+interface CustomerCardData {
+  key: string;
+  orders: Array<{
+    _id: string;
+    orderNumber: string;
+    status: string;
+    serviceType: string;
+    finalPrice: number;
+    paymentStatus: string;
+    bagCardNumber?: string;
+    createdAt: number;
+  }>;
+  points: number;
+  error: string | null;
+}
+
+function CustomerCard({ customer, stationToken }: { customer: import('@/hooks/useStationCustomers').StationCustomer, stationToken: string | null }) {
   const [expanded, setExpanded] = useState(false);
   const router = useRouter();
+  const [customerData, setCustomerData] = useState<CustomerCardData | null>(null);
+  const requestKey = expanded && stationToken ? `${stationToken}:${customer._id}` : null;
+  const currentData = requestKey && customerData?.key === requestKey ? customerData : null;
 
-  const ordersResult = useQuery(
-    (api as any).stations.getStationOrders,
-    expanded && stationToken ? { stationToken, paginationOpts: { numItems: 20, cursor: null } } : "skip"
-  );
+  useEffect(() => {
+    if (!requestKey || !stationToken) return;
+    let active = true;
+    const params = new URLSearchParams({ search: customer.phoneNumber, limit: '100' });
+    void Promise.all([
+      fetchApi<{ items: CustomerOrder[]; nextCursor: string | null }>(
+        `/v1/station/orders?${params.toString()}`,
+      ),
+      fetchApi<{ points: number }>(
+        `/v1/station/customers/${encodeURIComponent(customer._id)}/loyalty`,
+      ),
+    ]).then(([ordersResult, loyalty]) => {
+      if (!active) return;
+      const orders = ordersResult.items
+        .filter((order) => order.customer.id === customer._id)
+        .map((order) => ({
+          _id: order.id,
+          orderNumber: order.orderNumber,
+          status: order.status,
+          serviceType: order.serviceType,
+          finalPrice: order.finalPricePesewas / 100,
+          paymentStatus: order.paymentStatus,
+          bagCardNumber: order.bagNumber ?? undefined,
+          createdAt: Date.parse(order.placedAt),
+        }));
+      setCustomerData({ key: requestKey, orders, points: loyalty.points, error: null });
+    }).catch((error: unknown) => {
+      if (active) {
+        setCustomerData({
+          key: requestKey,
+          orders: [],
+          points: 0,
+          error: error instanceof Error ? error.message : 'Unable to load customer details',
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [customer._id, customer.phoneNumber, requestKey, stationToken]);
 
-  const loyaltyPoints = useQuery(
-    (api as any).loyalty.getPointsForAttendant,
-    expanded && stationToken ? { stationToken, customerId: customer._id } : "skip"
-  );
-
-  const allOrders = (ordersResult?.page || []).filter((o: any) =>
-    o.customerId === customer._id || o.customer?._id === customer._id
-  );
+  const allOrders = currentData?.orders ?? [];
 
   const activeOrders = allOrders.filter((o: any) =>
     !["completed", "cancelled", "delivered"].includes(o.status)
@@ -100,9 +156,6 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <p className="font-semibold text-foreground">{customer.name}</p>
-                {customer.status && customer.status !== "active" && (
-                  <Badge variant="destructive" className="text-xs">{customer.status}</Badge>
-                )}
               </div>
               <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
                 <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{customer.phoneNumber}</span>
@@ -113,7 +166,7 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
           <div className="flex items-center gap-3">
             <div className="text-right hidden sm:block">
               <p className="text-xs text-muted-foreground">{customer.orderCount} orders</p>
-              <p className="text-xs font-semibold text-primary">GHS {customer.totalSpent?.toFixed(2)}</p>
+              <p className="text-xs text-muted-foreground">{customer.completedOrderCount} completed</p>
             </div>
             {expanded ? <ChevronUp className="w-4 h-4 text-muted-foreground shrink-0" /> : <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />}
           </div>
@@ -130,12 +183,12 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
               <p className="text-xl font-bold">{customer.orderCount}</p>
             </div>
             <div className="bg-muted/50 rounded-lg p-3 text-center">
-              <p className="text-xs text-muted-foreground">Spent</p>
-              <p className="text-lg font-bold text-primary">GHS {customer.totalSpent?.toFixed(0)}</p>
+              <p className="text-xs text-muted-foreground">Completed</p>
+              <p className="text-lg font-bold text-primary">{customer.completedOrderCount}</p>
             </div>
             <div className="bg-muted/50 rounded-lg p-3 text-center">
               <p className="text-xs text-muted-foreground">Loyalty</p>
-              <p className="text-xl font-bold text-yellow-600">{loyaltyPoints?.points ?? "—"}</p>
+              <p className="text-xl font-bold text-yellow-600">{currentData?.points ?? "—"}</p>
             </div>
           </div>
 
@@ -145,7 +198,7 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
           </Button>
 
           {/* Active Orders */}
-          {ordersResult === undefined && expanded ? (
+          {requestKey && currentData === null ? (
             <div className="flex justify-center py-2"><LoadingSpinner text="Loading orders..." /></div>
           ) : activeOrders.length > 0 ? (
             <div>
@@ -159,7 +212,7 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
                       <div>
                         <p className="text-sm font-semibold">#{order.orderNumber}</p>
                         <p className="text-xs text-muted-foreground">
-                          {order.serviceType?.replace(/_/g, " ")} · GHS {order.finalPrice?.toFixed(2)}
+                          {order.serviceType?.replace(/_/g, " ")} · ₵{order.finalPrice?.toFixed(2)}
                           {order.bagCardNumber ? " · Bag #" + order.bagCardNumber : ""}
                         </p>
                       </div>
@@ -190,7 +243,9 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
                 ))}
               </div>
             </div>
-          ) : ordersResult !== undefined ? (
+          ) : currentData?.error ? (
+            <p role="alert" className="text-sm text-destructive">{currentData.error}</p>
+          ) : currentData ? (
             <p className="text-xs text-muted-foreground text-center py-2 border rounded-lg">No active orders for this customer</p>
           ) : null}
 
@@ -209,7 +264,7 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
                   >
                     <div>
                       <p className="text-sm font-medium">#{order.orderNumber}</p>
-                      <p className="text-xs text-muted-foreground">{order.serviceType?.replace(/_/g, " ")} · GHS {order.finalPrice?.toFixed(2)}</p>
+                      <p className="text-xs text-muted-foreground">{order.serviceType?.replace(/_/g, " ")} · ₵{order.finalPrice?.toFixed(2)}</p>
                     </div>
                     <span className="text-xs text-muted-foreground">View →</span>
                   </div>
@@ -226,7 +281,7 @@ function CustomerCard({ customer, stationToken }: { customer: any, stationToken:
 
 export default function CustomersPage() {
   const { stationToken, isSessionValid } = useStationSession();
-  const { customers, searchQuery, setSearchQuery, isLoading } = useStationCustomers(stationToken);
+  const { customers, searchQuery, setSearchQuery, isLoading, error } = useStationCustomers(stationToken);
 
   if (!isSessionValid) {
     return (
@@ -257,6 +312,7 @@ export default function CustomersPage() {
           </CardHeader>
         </Card>
 
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {isLoading && searchQuery.length >= 2 ? (
           <LoadingSpinner text="Searching..." />
         ) : customers.length > 0 ? (

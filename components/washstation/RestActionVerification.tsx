@@ -21,7 +21,7 @@ interface ActiveAttendance {
 }
 
 interface ActionVerificationProps {
-  onVerified: (attendantId: string) => void
+  onVerified: (attendantId: string, pin: string) => void
   onCancel: () => void
   actionType: string
   open: boolean
@@ -73,7 +73,7 @@ export function RestActionVerification({
       if (!result.success || result.attendant.id !== selectedAttendantId) {
         throw new Error("PIN verification failed")
       }
-      onVerified(selectedAttendantId)
+      onVerified(selectedAttendantId, pin)
       setShowPINInput(false)
       setSelectedAttendantId("")
       setPinError(null)

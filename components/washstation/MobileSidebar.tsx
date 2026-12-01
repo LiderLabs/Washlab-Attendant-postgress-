@@ -2,9 +2,6 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
-import { useStationSession } from '@/hooks/useStationSession';
 import { 
   LayoutDashboard, 
   ClipboardList, 
@@ -13,7 +10,6 @@ import {
   Clock,
   CreditCard,
   // Activity,
-  Bell,
   FileText,
   Banknote} from 'lucide-react';
 import { Logo } from '@/components/Logo';
@@ -31,11 +27,8 @@ interface MobileSidebarProps {
   branchName?: string;
 }
 
-export function MobileSidebar({ open, onOpenChange, branchName }: MobileSidebarProps) {
-  const { sessionData } = useStationSession();
-  const resolvedBranchName = branchName || (sessionData as any)?.branchName || sessionData?.branchCode || 'Branch';
+export function MobileSidebar({ open, onOpenChange }: MobileSidebarProps) {
   const pathname = usePathname();
-  const { stationToken } = useStationSession();
 
   const navItems = [
     { id: 'dashboard',     label: 'Dashboard',    icon: LayoutDashboard, path: '/washstation/dashboard' },

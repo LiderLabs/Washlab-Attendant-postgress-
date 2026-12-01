@@ -1,9 +1,8 @@
 'use client'
 
-import { useState, useMemo } from 'react'
-import { useQuery } from 'convex/react'
-import { api } from '@jordan6699/washlab-backend/api'
+import { useState, useMemo, useEffect } from 'react'
 import { useStationSession } from '@/hooks/useStationSession'
+import { fetchApi } from '@/lib/api-client'
 import { WashStationLayout } from '@/components/washstation/WashStationLayout'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -274,24 +273,89 @@ export default function OutstandingHistoryPage() {
   const todayStr = format(new Date(), 'yyyy-MM-dd')
   const [fromDate, setFromDate] = useState('2020-01-01')
   const [toDate,   setToDate]   = useState(todayStr)
+  const [history, setHistory] = useState<Array<Record<string, any>> | null>(null)
+  const [totalAllTimeOutstanding, setTotalAllTimeOutstanding] = useState<number | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
-  const history = useQuery(
-    (api as any).cashReconciliation.getReconciliationHistory,
-    stationToken ? { stationToken, days: 365 } : 'skip'
-  )
-
-  const summary = useQuery(
-    (api as any).cashReconciliation.getTodayCashSummary,
-    stationToken ? { stationToken } : 'skip'
-  )
+  useEffect(() => {
+    if (!stationToken) return
+    let active = true
+    const params = new URLSearchParams({ limit: '100' })
+    void Promise.all([
+      fetchApi<{
+        days: Array<{
+          day: string
+          collectedPesewas: number
+          orderCount: number
+          sentPesewas: number
+          deductedPesewas: number
+          outstandingPesewas: number
+        }>
+        sends: Array<{
+          id: string
+          status: string
+          amountSentPesewas: number
+          senderMomoNumber: string | null
+          createdAt: string
+          completedAt: string | null
+          allocations: Array<{ day: string; amountPesewas: number }>
+        }>
+      }>(`/v1/station/cash/history?${params.toString()}`),
+      fetchApi<{ allTimeOutstandingPesewas: number }>('/v1/station/cash/summary'),
+    ]).then(([result, summary]) => {
+      if (!active) return
+      const days = result.days.map((day) => {
+        const recons = result.sends.flatMap((send) => {
+          const allocations = send.allocations.filter((allocation) => allocation.day === day.day)
+          if (allocations.length > 0) {
+            return allocations.map((allocation) => ({
+              _id: `${send.id}:${allocation.day}`,
+              status: send.status,
+              amountSent: allocation.amountPesewas / 100,
+              senderMomoNumber: send.senderMomoNumber,
+              createdAt: send.createdAt,
+              completedAt: send.completedAt,
+            }))
+          }
+          if (send.allocations.length === 0 && send.createdAt.slice(0, 10) === day.day) {
+            return [{
+              _id: send.id,
+              status: send.status,
+              amountSent: send.amountSentPesewas / 100,
+              senderMomoNumber: send.senderMomoNumber,
+              createdAt: send.createdAt,
+              completedAt: send.completedAt,
+            }]
+          }
+          return []
+        })
+        return {
+          date: day.day,
+          cashCollected: day.collectedPesewas / 100,
+          orderCount: day.orderCount,
+          completedSent: day.sentPesewas / 100,
+          totalDeductions: day.deductedPesewas / 100,
+          dayOutstanding: day.outstandingPesewas / 100,
+          recons,
+          orders: [],
+        }
+      })
+      setHistory(days)
+      setTotalAllTimeOutstanding(summary.allTimeOutstandingPesewas / 100)
+      setLoadError(null)
+    }).catch((error: unknown) => {
+      if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load reconciliation history')
+    })
+    return () => { active = false }
+  }, [stationToken])
 
   const filtered = useMemo(() => {
     if (!history) return []
-    return (history as any[]).filter(r => r.date >= fromDate && r.date <= toDate)
+    return history.filter(r => r.date >= fromDate && r.date <= toDate)
   }, [history, fromDate, toDate])
 
   // Simple per-day math — trust what the backend computed per day
-  const sorted = useMemo(() => {
+  const sorted = useMemo<Record<string, any>[]>(() => {
     return [...filtered]
       .sort((a, b) => b.date.localeCompare(a.date))
       .map(day => {
@@ -315,7 +379,7 @@ export default function OutstandingHistoryPage() {
   }, [filtered])
 
   // Use backend's correctly computed all-time outstanding
-  const totalAllTimeOutstanding = summary?.allTimeOutstanding ?? 0
+  const totalOutstanding = totalAllTimeOutstanding ?? 0
 
   const handleExport = () => {
     if (filtered.length === 0) { toast.error('No records to export'); return }
@@ -352,6 +416,7 @@ export default function OutstandingHistoryPage() {
   return (
     <WashStationLayout title='Reconciliation History'>
       <div className='space-y-6'>
+        {loadError && <p role='alert' className='text-sm text-destructive'>{loadError}</p>}
 
         {/* Header */}
         <div className='flex items-center justify-between'>
@@ -410,13 +475,13 @@ export default function OutstandingHistoryPage() {
         </div>
 
         {/* All-time outstanding alert */}
-        {totalAllTimeOutstanding > 0 && (
+        {(totalOutstanding > 0) && (
           <Card className='border-red-200 bg-red-50/50 dark:bg-red-950/10'>
             <CardContent className='flex items-center gap-3 py-4'>
               <AlertCircle className='w-5 h-5 text-red-500 shrink-0' />
               <p className='text-sm text-red-700 dark:text-red-400 flex-1'>
                 Total unsettled cash across all days:{' '}
-                <span className='font-bold'>₵{totalAllTimeOutstanding.toFixed(2)}</span>
+                <span className='font-bold'>₵{totalOutstanding.toFixed(2)}</span>
               </p>
               <Link href='/washstation/reconciliation' className='ml-auto shrink-0'>
                 <Button size='sm' variant='destructive'>Send Now</Button>
@@ -426,7 +491,7 @@ export default function OutstandingHistoryPage() {
         )}
 
         {/* History list */}
-        {history === undefined ? (
+        {history === null ? (
           <div className='flex justify-center py-16'>
             <Loader2 className='w-6 h-6 animate-spin text-muted-foreground' />
           </div>

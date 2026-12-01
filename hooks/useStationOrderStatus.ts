@@ -1,77 +1,46 @@
 'use client';
 
-import { useMutation } from 'convex/react';
-import { api } from "@jordan6699/washlab-backend/api";
-import { Id } from "@jordan6699/washlab-backend/dataModel";
+import { fetchApi } from '@/lib/api-client';
 import { useToast } from '@/hooks/use-toast';
+import type { OrderStatus } from '@/components/washstation/order-types';
 
-export type OrderStatus = 
-  | "pending_dropoff"
-  | "checked_in"
-  | "sorting"
-  | "washing"
-  | "drying"
-  | "folding"
-  | "ready"
-  | "completed"
-  | "cancelled"
-  // Legacy statuses for backward compatibility
-  | "pending"
-  | "in_progress"
-  | "ready_for_pickup"
-  | "delivered";
-
-/**
- * Hook to update order status
- * Provides mutation for updating order status with error handling
- */
 export function useStationOrderStatus(stationToken: string | null) {
   const { toast } = useToast();
-  const updateStatus = useMutation(api.stations.updateStationOrderStatus);
 
   const changeStatus = async (
-    orderId: Id<'orders'>,
+    orderId: string,
     newStatus: OrderStatus,
+    attendantId: string,
     notes?: string,
-    attendantId?: Id<'attendants'>,
-    attendanceId?: Id<'attendanceLogs'>
   ) => {
     if (!stationToken) {
       toast({
-        title: "Error",
-        description: "Station session not available",
-        variant: "destructive",
+        title: 'Error',
+        description: 'Station session not available',
+        variant: 'destructive',
       });
       return false;
     }
 
     try {
-      await updateStatus({
-        stationToken,
-        orderId,
-        newStatus,
-        notes,
-        attendantId,
-        attendanceId,
+      await fetchApi(`/v1/station/orders/${encodeURIComponent(orderId)}/status`, {
+        method: 'POST',
+        body: { attendantId, status: newStatus, notes },
       });
-
       toast({
-        title: "Success",
-        description: `Order status updated to ${newStatus.replace('_', ' ')}`,
+        title: 'Success',
+        description: `Order status updated to ${newStatus.replace(/_/g, ' ')}`,
       });
-
       return true;
     } catch (error) {
       toast({
-        title: "Error",
-        description: error instanceof Error ? error.message : "Failed to update order status",
-        variant: "destructive",
+        title: 'Error',
+        description: error instanceof Error ? error.message : 'Failed to update order status',
+        variant: 'destructive',
       });
       return false;
     }
   };
 
-  return {
-    changeStatus,
-  };
+  return { changeStatus };
 }

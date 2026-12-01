@@ -5,8 +5,6 @@ import { WashStationLayout } from '@/components/washstation/WashStationLayout';
 import { useStationSession } from '@/hooks/useStationSession';
 import { useStationOrder } from '@/hooks/useStationOrders';
 import { useStationOrderStatus } from '@/hooks/useStationOrderStatus';
-import { useQuery, useAction } from 'convex/react';
-import { api } from "@jordan6699/washlab-backend/api";
 import { LoadingSpinner } from '@/components/washstation/LoadingSpinner';
 import { EmptyState } from '@/components/washstation/EmptyState';
 import { Button } from '@/components/ui/button';
@@ -31,13 +29,11 @@ import {
   Pause,
   Play,
   MessageCircle,
-  RefreshCw,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useState, useEffect, useRef } from 'react';
 import { type OrderStatus } from '@/hooks/useStationOrders';
-import { ActionVerification } from '@/components/washstation/ActionVerification';
-import { Id } from "@jordan6699/washlab-backend/dataModel";
+import { RestActionVerification } from '@/components/washstation/RestActionVerification';
 import { toast } from 'sonner';
 
 const WASH_STAGES = [
@@ -83,26 +79,13 @@ export default function OrderDetailsPage() {
   const orderId = params.orderId as string;
 
   const { stationToken, isSessionValid } = useStationSession();
-  const { order, isLoading } = useStationOrder(stationToken, orderId as any, isSessionValid);
+  const { order, isLoading, error: orderError, refresh: refreshOrder } = useStationOrder(stationToken, orderId, isSessionValid);
   const { changeStatus } = useStationOrderStatus(stationToken);
-
-  const activeAttendances = useQuery(
-    api.stations.getActiveStationAttendances,
-    stationToken && isSessionValid ? { stationToken } : 'skip'
-  ) as Array<{
-    _id: Id<'attendanceLogs'>;
-    clockInAt: number;
-    deviceId: string;
-    attendant: { _id: Id<'attendants'>; name: string; email: string } | null;
-  }> | undefined;
-
-  const verifyAndRecoverPayment = useAction((api as any).paymentsRecovery.verifyAndRecoverPayment);
 
   const [isUpdating,          setIsUpdating]          = useState(false);
   const [showVerification,    setShowVerification]    = useState(false);
   const [pendingStage,        setPendingStage]        = useState<string | null>(null);
   const [whatsappSent,        setWhatsappSent]        = useState(false);
-  const [isVerifyingPayment,  setIsVerifyingPayment]  = useState(false);
 
   const [elapsedTime,      setElapsedTime]      = useState(0);
   const [stageDuration,    setStageDuration]    = useState(0);
@@ -211,64 +194,24 @@ export default function OrderDetailsPage() {
   const handleAdvanceStage = (stageId: string) => {
     clearTimerState(orderId);
     setTimerInitialized(false);
-    const stage = WASH_STAGES.find(s => s.id === stageId);
-    if (stage?.requiresVerification) {
-      setPendingStage(stageId);
-      setShowVerification(true);
-    } else {
-      handleStatusUpdate(stageId as OrderStatus);
-    }
+    setPendingStage(stageId);
+    setShowVerification(true);
   };
 
-  const handleStatusUpdate = async (newStatus: OrderStatus) => {
-    if (!order) return;
-    setIsUpdating(true);
-    try {
-      const success = await changeStatus(order._id, newStatus);
-      if (success) toast.success(`Order advanced to ${WASH_STAGES.find(s => s.id === newStatus)?.label}`);
-    } catch {
-      toast.error('Failed to update order status');
-    } finally {
-      setIsUpdating(false);
-    }
-  };
-
-  const handleVerifySuccess = async (attendantId: Id<'attendants'>, verificationId: Id<'biometricVerifications'>) => {
+  const handleVerifySuccess = async (attendantId: string) => {
     if (!pendingStage || !order) return;
     setShowVerification(false);
     setIsUpdating(true);
-    const attendance   = activeAttendances?.find(a => a.attendant?._id === attendantId);
-    const attendanceId = attendance?._id;
     try {
-      const success = await changeStatus(order._id, pendingStage as OrderStatus, undefined, attendantId, attendanceId);
+      const newStatus = pendingStage === 'ready' ? 'ready_for_pickup' : pendingStage as OrderStatus;
+      const success = await changeStatus(order._id, newStatus, attendantId);
+      if (success) refreshOrder();
       if (success) toast.success(`Order advanced to ${WASH_STAGES.find(s => s.id === pendingStage)?.label}`);
     } catch {
       toast.error('Failed to update order status');
     } finally {
       setIsUpdating(false);
       setPendingStage(null);
-    }
-  };
-
-  // Verify with Paystack — checks if customer already paid and marks order as paid if so
-  const handleVerifyWithPaystack = async () => {
-    if (!order) return;
-    setIsVerifyingPayment(true);
-    try {
-      const result = await verifyAndRecoverPayment({ orderId: order._id });
-      if (result.recovered) {
-        toast.success(`Payment verified! ₵${result.amount?.toFixed(2)} via ${result.method === 'mobile_money' ? 'Mobile Money' : 'Card'}`);
-      } else if (result.alreadyPaid) {
-        toast.info('Payment already recorded.');
-      } else if (result.noReference) {
-        toast.warning('No Paystack payment found for this order. Customer may not have paid via Paystack yet.');
-      } else {
-        toast.error(result.error ?? 'Payment not confirmed by Paystack.');
-      }
-    } catch (err: any) {
-      toast.error(err?.message ?? 'Failed to verify with Paystack');
-    } finally {
-      setIsVerifyingPayment(false);
     }
   };
 
@@ -321,7 +264,7 @@ export default function OrderDetailsPage() {
   if (!order)          return (
     <WashStationLayout title="Order Details">
       <EmptyState icon={Package} title="Order not found"
-        description="The order you're looking for doesn't exist or you don't have access to it."
+        description={orderError ?? "The order you're looking for doesn't exist or you don't have access to it."}
         action={{ label: 'Back to Orders', onClick: () => router.push('/washstation/orders') }} />
     </WashStationLayout>
   );
@@ -521,23 +464,7 @@ export default function OrderDetailsPage() {
                         >
                           <CreditCard className="w-4 h-4 mr-2" /> Collect Payment
                         </Button>
-                        {/* Shown only when order is unpaid — hides automatically once payment is confirmed */}
-                        <Button
-                          size="default"
-                          variant="outline"
-                          className="w-full sm:w-auto"
-                          disabled={isVerifyingPayment}
-                          onClick={handleVerifyWithPaystack}
-                        >
-                          {isVerifyingPayment
-                            ? <><RefreshCw className="w-4 h-4 mr-2 animate-spin" /> Checking Paystack…</>
-                            : <><RefreshCw className="w-4 h-4 mr-2" /> Verify with Paystack</>
-                          }
-                        </Button>
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        If the customer already paid via Paystack but the order still shows unpaid, tap "Verify with Paystack" to check and update automatically.
-                      </p>
                     </div>
                   )}
 
@@ -624,12 +551,11 @@ export default function OrderDetailsPage() {
           </div>
         </div>
 
-        <ActionVerification
+        <RestActionVerification
           open={showVerification}
           onCancel={() => { setShowVerification(false); setPendingStage(null); }}
           onVerified={handleVerifySuccess}
           actionType={`update_order_status:${pendingStage || 'completed'}`}
-          orderId={order?._id}
         />
       </div>
     </WashStationLayout>

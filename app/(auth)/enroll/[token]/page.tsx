@@ -1,25 +1,46 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useQuery } from 'convex/react';
-import { api } from "@jordan6699/washlab-backend/api";
 import { EnrollmentFlow } from '@/components/auth/EnrollmentFlow';
+import { fetchApi } from '@/lib/api-client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Loader2, AlertCircle, Shield, Clock, CheckCircle2 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { formatDistanceToNow } from 'date-fns';
 
+type TokenVerification = {
+  valid: true;
+  attendant: { id: string; name: string; email: string; branchId: string; branchName: string };
+  expiresAt: string;
+} | { valid: false; error: string };
+
 export default function EnrollmentPage() {
   const params = useParams();
   const router = useRouter();
   const token = params?.token as string;
+  const [tokenVerification, setTokenVerification] = useState<TokenVerification | undefined>();
+  const [currentTime, setCurrentTime] = useState<number | undefined>();
 
-  // Verify enrollment token
-  const tokenVerification = useQuery(
-    api.attendants.verifyEnrollmentToken,
-    token ? { token } : 'skip'
-  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => setCurrentTime(Date.now()), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    fetchApi<TokenVerification>('/v1/station/enrollment/verify', {
+      method: 'POST',
+      body: { token },
+    })
+      .then((result) => { if (active) setTokenVerification(result); })
+      .catch((error: unknown) => {
+        if (active) setTokenVerification({ valid: false, error: error instanceof Error ? error.message : 'Unable to verify enrollment link' });
+      });
+    return () => { active = false; };
+  }, [token]);
 
   // Handle missing token
   if (!token) {
@@ -76,7 +97,7 @@ export default function EnrollmentPage() {
   }
 
   // Error state
-  if (!tokenVerification.valid) {
+  if (tokenVerification.valid === false) {
     const errorMessage = tokenVerification.error || 'The enrollment link is invalid or has expired.';
     const isExpired = errorMessage.toLowerCase().includes('expired');
     const isAlreadyEnrolled = errorMessage.toLowerCase().includes('already enrolled');
@@ -136,7 +157,7 @@ export default function EnrollmentPage() {
   // Success - show enrollment flow
   const expirationDate = new Date(tokenVerification.expiresAt);
   const timeUntilExpiry = formatDistanceToNow(expirationDate, { addSuffix: true });
-  const isExpiringSoon = expirationDate.getTime() - Date.now() < 30 * 60 * 1000; // Less than 30 minutes
+  const isExpiringSoon = currentTime !== undefined && expirationDate.getTime() - currentTime < 30 * 60 * 1000;
 
   return (
     <div className="min-h-screen p-4 py-8">
@@ -152,7 +173,7 @@ export default function EnrollmentPage() {
                 Complete Your Enrollment
               </CardTitle>
               <CardDescription className="text-base">
-                Set up your biometric authentication to access the WashLab workstation
+                Set up your PIN to access the WashLab workstation
               </CardDescription>
             </div>
             
@@ -187,8 +208,6 @@ export default function EnrollmentPage() {
           <CardContent className="pt-0">
             <EnrollmentFlow
               token={token}
-              attendant={tokenVerification.attendant!}
-              expiresAt={tokenVerification.expiresAt}
               onSuccess={() => {
                 router.push('/login');
               }}
@@ -204,10 +223,7 @@ export default function EnrollmentPage() {
               <div className="space-y-1">
                 <p className="text-sm font-medium">Security & Privacy</p>
                 <p className="text-xs text-muted-foreground">
-                  Your biometric data is encrypted and stored securely using AES-256-GCM encryption. 
-                  This information is used solely for identity verification and cannot be used to 
-                  reconstruct your physical features. We follow industry-standard security practices 
-                  to protect your privacy.
+                  Your PIN is stored securely and is used only to verify authorized attendant actions.
                 </p>
               </div>
             </div>

@@ -1,14 +1,11 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useQuery, useMutation } from 'convex/react';
-import { api } from "@jordan6699/washlab-backend/api";
-import { Id } from "@jordan6699/washlab-backend/dataModel";
 
 interface SessionState {
   isAuthenticated: boolean;
   isLoading: boolean;
-  attendantId: Id<'attendants'> | null;
+  attendantId: string | null;
   sessionToken: string | null;
   refreshToken: string | null;
 }
@@ -36,7 +33,7 @@ export function useAttendantSession() {
       setSessionState({
         isAuthenticated: true,
         isLoading: false,
-        attendantId: attendantId as Id<'attendants'>,
+        attendantId,
         sessionToken,
         refreshToken,
       });
@@ -55,7 +52,7 @@ export function useAttendantSession() {
    * Set session after successful login
    */
   const setSession = (
-    attendantId: Id<'attendants'>,
+    attendantId: string,
     sessionToken: string,
     refreshToken: string
   ) => {

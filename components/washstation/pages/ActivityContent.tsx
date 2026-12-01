@@ -1,18 +1,14 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
+import { useEffect, useState } from 'react';
 import { useStationSession } from '@/hooks/useStationSession';
+import { fetchApi } from '@/lib/api-client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { 
   Search,
-  Clock,
   User,
-  CheckCircle,
-  XCircle,
   LogIn,
   LogOut,
   CreditCard,
@@ -24,16 +20,59 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { LoadingSpinner } from '@/components/washstation/LoadingSpinner';
 import { EmptyState } from '@/components/washstation/EmptyState';
 
+interface ActivityLog {
+  _id: string;
+  action: string;
+  actor: { name?: string; email?: string; type: string } | null;
+  actorType: string;
+  entityType: string;
+  entityId: string;
+  details: string | null;
+  timestamp: string;
+}
+
 export function ActivityContent() {
   const { stationToken } = useStationSession();
   const [searchQuery, setSearchQuery] = useState('');
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[] | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const activityLogs = useQuery(
-    api.stations.getStationActivityLogs,
-    stationToken ? { stationToken, limit: 200 } : 'skip'
-  );
+  useEffect(() => {
+    if (!stationToken) return;
 
-  const isLoading = activityLogs === undefined;
+    let active = true;
+    fetchApi<Array<{
+      id: string;
+      action: string;
+      actorId: string;
+      actorRole: string;
+      entityType: string;
+      entityId: string;
+      changes: unknown;
+      createdAt: string;
+    }>>('/v1/station/activity?limit=100')
+      .then((logs) => {
+        if (!active) return;
+        setActivityLogs(logs.map((log): ActivityLog => ({
+          _id: log.id,
+          action: log.action,
+          actor: log.actorId ? { name: log.actorRole, type: log.actorRole } : null,
+          actorType: log.actorRole,
+          entityType: log.entityType,
+          entityId: log.entityId,
+          details: log.changes ? JSON.stringify(log.changes) : null,
+          timestamp: log.createdAt,
+        })));
+        setLoadError(null);
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load activity logs');
+      });
+
+    return () => { active = false; };
+  }, [stationToken]);
+
+  const isLoading = stationToken !== null && activityLogs === undefined;
 
   // Filter activities by search query
   const filteredActivities = activityLogs?.filter((log) => {
@@ -77,7 +116,7 @@ export function ActivityContent() {
       .replace(/\b\w/g, (l) => l.toUpperCase());
   };
 
-  const getActorName = (actor: any) => {
+  const getActorName = (actor: ActivityLog['actor']) => {
     if (!actor) return 'Unknown';
     return actor.name || actor.email || 'Unknown';
   };
@@ -142,6 +181,7 @@ export function ActivityContent() {
       {/* Activity List */}
       <Card>
         <CardContent className="p-0">
+          {loadError && <p className="p-4 text-sm text-destructive">{loadError}</p>}
           {filteredActivities.length === 0 ? (
             <div className="p-12">
               <EmptyState
@@ -190,11 +230,6 @@ export function ActivityContent() {
                             <p className="text-xs text-muted-foreground mb-1">
                               {log.entityType}: {log.entityId.slice(0, 30)}...
                             </p>
-                          )}
-                          {log.attendanceId && (
-                            <Badge variant="outline" className="mt-2 text-xs">
-                              Attendance Linked
-                            </Badge>
                           )}
                         </div>
                         <div className="text-right flex-shrink-0">

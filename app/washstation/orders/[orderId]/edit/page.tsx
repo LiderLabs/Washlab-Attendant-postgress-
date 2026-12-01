@@ -4,8 +4,6 @@ import { useParams, useRouter } from 'next/navigation';
 import { WashStationLayout } from '@/components/washstation/WashStationLayout';
 import { useStationSession } from '@/hooks/useStationSession';
 import { useStationOrder } from '@/hooks/useStationOrders';
-import { useMutation } from 'convex/react';
-import { api } from '@jordan6699/washlab-backend/api';
 import { LoadingSpinner } from '@/components/washstation/LoadingSpinner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +12,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ArrowLeft, Save } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
+import { fetchApi } from '@/lib/api-client';
+import { RestActionVerification } from '@/components/washstation/RestActionVerification';
 
 export default function EditOrderPage() {
   const params = useParams();
@@ -21,8 +21,7 @@ export default function EditOrderPage() {
   const orderId = params.orderId as string;
 
   const { stationToken, isSessionValid } = useStationSession();
-  const { order, isLoading } = useStationOrder(stationToken, orderId as any, isSessionValid);
-  const updateOrder = useMutation(api.stations.updateOrderDetails);
+  const { order, isLoading } = useStationOrder(stationToken, orderId, isSessionValid);
 
   const [serviceType, setServiceType] = useState<'wash_only' | 'wash_and_dry' | 'dry_only'>('wash_and_dry');
   const [actualWeight, setActualWeight] = useState('');
@@ -32,6 +31,7 @@ export default function EditOrderPage() {
   const [notes, setNotes] = useState('');
   const [whitesSeparate, setWhitesSeparate] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [showVerification, setShowVerification] = useState(false);
 
   useEffect(() => {
     if (order) {
@@ -47,20 +47,31 @@ export default function EditOrderPage() {
 
   const handleSave = async () => {
     if (!stationToken || !order) return;
+    setShowVerification(true);
+  };
+
+  const handleSaveVerified = async (attendantId: string) => {
+    if (!stationToken || !order) return;
     setIsSaving(true);
     try {
-      const result = await updateOrder({
-        stationToken,
-        orderId: order._id,
-        serviceType,
-        actualWeight: actualWeight ? parseFloat(actualWeight) : undefined,
-        extraWashLoads: extraWashLoads ? parseInt(extraWashLoads) : 0,
-        extraDryLoads: extraDryLoads ? parseInt(extraDryLoads) : 0,
-        bagCardNumber: bagCardNumber || undefined,
-        notes: notes || undefined,
-        whitesSeparate,
-      });
-      toast.success(`Order updated - new total: GHS ${result.newPrice.toFixed(2)}`);
+      const result = await fetchApi<{ finalPricePesewas: number }>(
+        `/v1/station/orders/${encodeURIComponent(order._id)}`,
+        {
+          method: 'PATCH',
+          body: {
+            attendantId,
+            serviceType,
+            weightKg: actualWeight ? parseFloat(actualWeight) : undefined,
+            extraWashLoads: extraWashLoads ? parseInt(extraWashLoads, 10) : 0,
+            extraDryLoads: extraDryLoads ? parseInt(extraDryLoads, 10) : 0,
+            bagNumber: bagCardNumber || undefined,
+            notes: notes || undefined,
+            whitesSeparate,
+          },
+        },
+      );
+      setShowVerification(false);
+      toast.success(`Order updated - new total: ₵${(result.finalPricePesewas / 100).toFixed(2)}`);
       router.push(`/washstation/orders/${orderId}`);
     } catch (err: any) {
       toast.error(err?.message ?? 'Failed to update order');
@@ -130,6 +141,12 @@ export default function EditOrderPage() {
             </Button>
           </CardContent>
         </Card>
+        <RestActionVerification
+          open={showVerification}
+          actionType="edit order"
+          onCancel={() => setShowVerification(false)}
+          onVerified={handleSaveVerified}
+        />
       </div>
     </WashStationLayout>
   );

@@ -91,12 +91,11 @@ export function OrderCard({ order, onClick }: OrderCardProps) {
 
   // Check if WhatsApp was already sent for this order
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const sent = localStorage.getItem(`whatsapp_sent_${order._id}`)
-      if (sent === 'true') {
-        setWhatsappSent(true)
-      }
-    }
+    if (typeof window === 'undefined') return
+    const frameId = window.requestAnimationFrame(() => {
+      setWhatsappSent(localStorage.getItem(`whatsapp_sent_${order._id}`) === 'true')
+    })
+    return () => window.cancelAnimationFrame(frameId)
   }, [order._id])
 
   const handleWhatsAppClick = (e: React.MouseEvent) => {
