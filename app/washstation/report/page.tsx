@@ -100,14 +100,16 @@ function DailyReportContent() {
   useEffect(() => {
     if (reportDataDate !== reportDate || loadedDate === reportDate || isLoading || (!existingDraft && !autoData)) return;
     if (existingDraft) {
-      setAttendants(existingDraft.attendantsOnShift?.length ? existingDraft.attendantsOnShift : ['']);
-      setSoapUnits(existingDraft.soapUnitsUsed ?? 0);
       setWashingPlanCount(existingDraft.washingPlanCount ?? 0);
       setTechnicalFaults(existingDraft.technicalFaultCount ?? 0);
       setFaultNotes(existingDraft.technicalFaultNotes ?? '');
       setNotes(existingDraft.notes ?? '');
     }
     const computed = autoData ?? existingDraft;
+    // Saved entries win; otherwise fill in from the day's clock-ins and washes (one soap unit per washer token).
+    const names = existingDraft?.attendantsOnShift?.length ? existingDraft.attendantsOnShift : autoData?.todayAttendantNames;
+    setAttendants(names?.length ? names : ['']);
+    setSoapUnits(existingDraft?.soapUnitsUsed ?? autoData?.washerTokensUsed ?? 0);
     setWasherTokens(existingDraft?.washerTokensUsed ?? computed.washerTokensUsed ?? 0);
     setDryerTokens(existingDraft?.dryerTokensUsed ?? computed.dryerTokensUsed ?? 0);
     setCashAmount((existingDraft?.cashPesewas ?? computed.cashPesewas ?? 0) / 100);
