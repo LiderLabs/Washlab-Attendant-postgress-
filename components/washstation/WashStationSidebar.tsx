@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import Image from 'next/image';
+import { Logo } from '@/components/Logo';
 import { usePathname } from 'next/navigation';
 import { useStationSession } from '@/hooks/useStationSession';
 import {
@@ -62,14 +63,7 @@ const WashStationSidebar = ({
       <div className="p-4 border-b border-border flex items-center justify-between">
         <Link href="/washstation/dashboard" className="flex items-center">
          {!collapsed ? (
-  <Image
-    src="/assets/washlab-logo-light.png"  // ← updated
-    alt="WashLab"
-    width={140}
-    height={40}
-    priority
-    unoptimized
-  />
+  <Logo size="sm" />
 ) : (
   <Image
     src="/washlab-favicon1.png"  // ← stays the same

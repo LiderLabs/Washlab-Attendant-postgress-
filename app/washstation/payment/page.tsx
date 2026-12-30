@@ -335,7 +335,7 @@ function PaymentContent() {
     router.push(returnTo === "order" ? "/washstation/new-order" : "/washstation/orders");
   };
 
-  if (!isSessionValid || isLoading) {
+  if (!isSessionValid || (isLoading && orderId)) {
     return <WashStationLayout title="Payment"><div className="flex min-h-[60vh] items-center justify-center"><Loader2 className="w-5 h-5 animate-spin" /></div></WashStationLayout>;
   }
 

@@ -355,7 +355,7 @@ export default function ReconciliationPage() {
 
         {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
         {showManualRefInput && (
-          <div className="flex gap-2 rounded-lg border border-yellow-300 bg-yellow-50 p-4">
+          <div className="flex gap-2 rounded-lg border border-yellow-300 bg-yellow-50 dark:bg-yellow-950/40 p-4">
             <Input placeholder="Paste reconciliation reference" value={manualReference} onChange={(event) => setManualReference(event.target.value.trim())} />
             <Button onClick={() => void handleVerify(manualReference.trim())} disabled={!manualReference.trim() || isVerifying}>Verify</Button>
             <Button variant="ghost" onClick={() => { setShowManualRefInput(false); setManualReference("") }}>Cancel</Button>
@@ -370,7 +370,7 @@ export default function ReconciliationPage() {
         </div>
 
         {historicalDebt > 0 && (
-          <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 dark:bg-red-950/40 p-4 text-sm text-red-700 dark:text-red-300">
             <AlertCircle className="h-5 w-5 shrink-0" />
             <p className="flex-1">₵{historicalDebt.toFixed(2)} remains outstanding from previous days.</p>
             <Link href="/washstation/outstanding"><Button size="sm" variant="destructive">View History</Button></Link>
@@ -405,7 +405,7 @@ export default function ReconciliationPage() {
           <section className="rounded-xl border bg-card p-5 space-y-4">
             <div className="flex items-center justify-between"><h3 className="flex items-center gap-2 font-semibold"><ShoppingCart className="h-4 w-4" />Cash Used</h3>{!showDeductionForm && todayOutstanding > 0 && <Button variant="outline" size="sm" onClick={() => setShowDeductionForm(true)}><Plus className="mr-1 h-4 w-4" />Add</Button>}</div>
             {deductions.length === 0 ? <p className="text-sm text-muted-foreground">No deductions today</p> : deductions.map((deduction) => (
-              <div key={deduction.id} className="flex justify-between rounded-lg bg-orange-50 p-3 text-sm"><span>{deduction.reason}</span><strong className="text-orange-700">₵{(deduction.amountPesewas / 100).toFixed(2)}</strong></div>
+              <div key={deduction.id} className="flex justify-between rounded-lg bg-orange-50 dark:bg-orange-950/40 p-3 text-sm"><span>{deduction.reason}</span><strong className="text-orange-700 dark:text-orange-300">₵{(deduction.amountPesewas / 100).toFixed(2)}</strong></div>
             ))}
             {deductions.length > 0 && <p className="text-right text-sm font-semibold">Total used: ₵{totalDeductions.toFixed(2)}</p>}
             {showDeductionForm && (
@@ -427,15 +427,15 @@ export default function ReconciliationPage() {
                 <div className="flex gap-2"><Button variant="outline" onClick={() => { clearPending(); setFlowStep("idle"); setOtp("") }}>Cancel</Button><Button onClick={() => void handleSubmitOtp()} disabled={!otp.trim() || flowStep === "submitting"}>{flowStep === "submitting" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Submit OTP"}</Button></div>
               </div>
             ) : flowStep === "success" && result ? (
-              <div className="space-y-3 rounded-lg bg-green-50 p-4">
-                <p className="flex items-center gap-2 font-semibold text-green-700"><CheckCircle2 className="h-5 w-5" />Payment confirmed</p>
+              <div className="space-y-3 rounded-lg bg-green-50 dark:bg-green-950/40 p-4">
+                <p className="flex items-center gap-2 font-semibold text-green-700 dark:text-green-300"><CheckCircle2 className="h-5 w-5" />Payment confirmed</p>
                 <p className="text-sm">₵{result.amount.toFixed(2)} sent from {result.momoNumber}</p>
                 <p className="break-all font-mono text-xs">{result.reference}</p>
                 <Button variant="outline" onClick={() => { setResult(null); setFlowStep("idle") }}>Done</Button>
               </div>
             ) : (
               <>
-                {flowStep === "loading" && pendingReference && <p className="flex items-center gap-2 rounded-lg bg-blue-50 p-3 text-sm text-blue-700"><Loader2 className="h-4 w-4 animate-spin" />Waiting for phone approval…</p>}
+                {flowStep === "loading" && pendingReference && <p className="flex items-center gap-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 p-3 text-sm text-blue-700 dark:text-blue-300"><Loader2 className="h-4 w-4 animate-spin" />Waiting for phone approval…</p>}
                 <div className="space-y-2"><Label htmlFor="sendAmount">Amount to send (₵)</Label><Input id="sendAmount" type="number" min="0.01" step="0.01" value={sendAmountInput} placeholder={allTimeOutstanding.toFixed(2)} onChange={(event) => setSendAmountInput(event.target.value)} /><p className="text-xs text-muted-foreground">Outstanding: ₵{allTimeOutstanding.toFixed(2)}{historicalDebt > 0 ? ` (includes ₵${historicalDebt.toFixed(2)} from previous days)` : ""}</p></div>
                 <div className="space-y-2"><Label htmlFor="momoNumber">Your MoMo number</Label><Input id="momoNumber" type="tel" inputMode="numeric" maxLength={10} value={momoNumber} onChange={(event) => setMomoNumber(event.target.value.replace(/\D/g, "").slice(0, 10))} /></div>
                 <div className="space-y-2"><Label htmlFor="attendantPin">Attendant PIN{attendances[0] ? ` (${attendances[0].attendantName})` : ""}</Label><Input id="attendantPin" type="password" autoComplete="off" value={attendantPin} onChange={(event) => setAttendantPin(event.target.value)} /></div>

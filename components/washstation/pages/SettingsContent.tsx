@@ -21,7 +21,7 @@ import { toast } from "sonner"
 import { formatDistanceToNow } from "date-fns"
 
 export function SettingsContent() {
-  const { theme, setTheme } = useTheme()
+  const { resolvedTheme, setTheme } = useTheme()
   const { stationToken, sessionData } = useStationSession()
 
   const [stationInfo, setStationInfo] = useState<{
@@ -42,7 +42,7 @@ export function SettingsContent() {
   }, [stationToken])
 
   const [branchOnline, setBranchOnline] = useState(true)
-  const darkMode = theme === "dark"
+  const darkMode = resolvedTheme === "dark"
   const [notifications, setNotifications] = useState(true)
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [autoRefresh, setAutoRefresh] = useState(true)

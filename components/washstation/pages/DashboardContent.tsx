@@ -121,8 +121,8 @@ export function DashboardContent() {
     );
   }
 
-  const totalPending = (stats?.ordersByStatus.pending ?? 0)
-    + (stats?.ordersByStatus.in_progress ?? 0);
+  // Waiting for drop-off only. Orders already being washed are counted under "In Progress".
+  const totalPending = stats?.ordersByStatus.pending ?? 0;
   const ordersToShow = orders
     .filter((order) => order.status !== 'delivered')
     .sort((a, b) => b.createdAt - a.createdAt)
