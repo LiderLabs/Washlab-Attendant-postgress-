@@ -124,13 +124,6 @@ function PaymentContent() {
   });
 
   useEffect(() => {
-    if (!stationToken || !isSessionValid || !orderId) return;
-    void loadOrder();
-    const intervalId = window.setInterval(() => { void loadOrder() }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [stationToken, isSessionValid, orderId, loadOrder]);
-
-  useEffect(() => {
     if (!stationToken || !isSessionValid) return;
     let active = true;
     void fetchApi<ActiveAttendance[]>("/v1/station/attendance/active?limit=100")
@@ -239,6 +232,15 @@ function PaymentContent() {
     : 0;
   const totalDue = Math.max(0, afterVoucher - loyaltyDiscount);
 
+  // Work in pesewas so the change never shows rounding errors.
+  const duePesewas = Math.round(totalDue * 100);
+  const tenderedPesewas = cashTendered.trim() ? Math.round(Number(cashTendered) * 100) : null;
+  const changePesewas = tenderedPesewas === null ? null : tenderedPesewas - duePesewas;
+  const isShort = paymentMethod === "cash" && changePesewas !== null && changePesewas < 0;
+  const quickAmounts = [...new Set([10, 20, 50, 100, 200]
+    .map((note) => Math.ceil(totalDue / note) * note)
+    .filter((amount) => amount * 100 > duePesewas))].slice(0, 4);
+
   const handleApplyVoucher = async () => {
     if (!order || !voucherCode.trim()) return;
     try {
@@ -294,6 +296,10 @@ function PaymentContent() {
     }
     if (paymentMethod === "mobile_money" && !paystackLoaded) {
       toast.error("Payment processor is loading. Try again in a moment.");
+      return;
+    }
+    if (isShort) {
+      toast.error("The amount received is less than the amount due.");
       return;
     }
     setIsProcessing(true);
@@ -418,9 +424,21 @@ function PaymentContent() {
             </button>
           </div>
           {paymentMethod === "cash" && (
-            <div className="space-y-2">
+            <div className="space-y-3">
               <Label htmlFor="cashTendered">Amount received (₵, optional)</Label>
-              <Input id="cashTendered" type="number" min={totalDue} step="0.01" value={cashTendered} onChange={(event) => setCashTendered(event.target.value)} />
+              <Input id="cashTendered" type="number" inputMode="decimal" min={0} step="0.01" className="h-12 text-lg" value={cashTendered} onChange={(event) => setCashTendered(event.target.value)} disabled={isProcessing} />
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" className="h-11" disabled={isProcessing} onClick={() => setCashTendered((duePesewas / 100).toFixed(2))}>Exact amount</Button>
+                {quickAmounts.map((amount) => (
+                  <Button key={amount} type="button" variant="outline" className="h-11 min-w-20" disabled={isProcessing} onClick={() => setCashTendered(String(amount))}>₵{amount}</Button>
+                ))}
+              </div>
+              {changePesewas !== null && (
+                <p aria-live="polite" className={`flex justify-between rounded-lg bg-muted/50 p-4 text-2xl font-bold ${isShort ? "text-destructive" : ""}`}>
+                  <span>{isShort ? "Still owed" : "Change due"}</span>
+                  <span>₵{(Math.abs(changePesewas) / 100).toFixed(2)}</span>
+                </p>
+              )}
             </div>
           )}
           {attendances.length === 0 ? (
@@ -432,12 +450,17 @@ function PaymentContent() {
             </div>
           )}
           {pendingReference && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
-              <p>Payment confirmation pending: <span className="font-mono">{pendingReference}</span></p>
-              <Button variant="outline" size="sm" className="mt-2" onClick={() => void finalizePayment(pendingReference)}>Check payment</Button>
+            <div role="status" className="flex gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+              <Loader2 className="h-5 w-5 shrink-0 animate-spin" />
+              <div className="space-y-2">
+                <p className="font-semibold">Waiting for Mobile Money confirmation</p>
+                <p>Ask {order.customer.name} to approve the prompt on their phone. This page checks every 10 seconds.</p>
+                <p className="text-xs text-muted-foreground break-all">Reference: {pendingReference}</p>
+                <Button variant="outline" size="sm" onClick={() => void finalizePayment(pendingReference)}>Check now</Button>
+              </div>
             </div>
           )}
-          <Button className="w-full" onClick={() => void handlePayment()} disabled={isProcessing || !attendantPin || attendances.length === 0 || (paymentMethod === "mobile_money" && !paystackLoaded)}>
+          <Button className="w-full" onClick={() => void handlePayment()} disabled={isProcessing || isShort || !attendantPin || attendances.length === 0 || (paymentMethod === "mobile_money" && !paystackLoaded)}>
             {isProcessing ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Processing…</> : `Confirm ${paymentMethod === "cash" ? "cash" : "Mobile Money"} payment · ₵${totalDue.toFixed(2)}`}
           </Button>
           {paymentMethod === "mobile_money" && !paystackLoaded && <p className="text-xs text-muted-foreground">Loading secure payment…</p>}

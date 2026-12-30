@@ -17,6 +17,7 @@ import {
   Activity as ActivityIcon
 } from 'lucide-react';
 import { format, formatDistanceToNow } from 'date-fns';
+import { describeActivity } from '@/lib/describe-activity';
 import { LoadingSpinner } from '@/components/washstation/LoadingSpinner';
 import { EmptyState } from '@/components/washstation/EmptyState';
 
@@ -28,6 +29,7 @@ interface ActivityLog {
   entityType: string;
   entityId: string;
   details: string | null;
+  sentence: string;
   timestamp: string;
 }
 
@@ -41,7 +43,16 @@ export function ActivityContent() {
     if (!stationToken) return;
 
     let active = true;
-    fetchApi<Array<{
+    // Most log entries carry only an internal ID, so look up order numbers and names.
+    // If either lookup fails the log still loads, just with less detail.
+    const orderNumbers = fetchApi<{ items: Array<{ id: string; orderNumber: string }> }>('/v1/station/orders?limit=100')
+      .then((page) => new Map(page.items.map((o) => [o.id, o.orderNumber])))
+      .catch(() => new Map<string, string>());
+    const attendantNames = fetchApi<Array<{ attendantId: string; attendantName: string }>>('/v1/station/attendance/active?limit=100')
+      .then((rows) => new Map(rows.map((r) => [r.attendantId, r.attendantName])))
+      .catch(() => new Map<string, string>());
+
+    Promise.all([fetchApi<Array<{
       id: string;
       action: string;
       actorId: string;
@@ -50,17 +61,18 @@ export function ActivityContent() {
       entityId: string;
       changes: unknown;
       createdAt: string;
-    }>>('/v1/station/activity?limit=100')
-      .then((logs) => {
+    }>>('/v1/station/activity?limit=100'), orderNumbers, attendantNames])
+      .then(([logs, numbers, names]) => {
         if (!active) return;
         setActivityLogs(logs.map((log): ActivityLog => ({
           _id: log.id,
           action: log.action,
-          actor: log.actorId ? { name: log.actorRole, type: log.actorRole } : null,
+          actor: log.actorId ? { name: names.get(log.actorId), type: log.actorRole } : null,
           actorType: log.actorRole,
           entityType: log.entityType,
           entityId: log.entityId,
           details: log.changes ? JSON.stringify(log.changes) : null,
+          sentence: describeActivity(log.action, log.changes, numbers.get(log.entityId)),
           timestamp: log.createdAt,
         })));
         setLoadError(null);
@@ -81,7 +93,7 @@ export function ActivityContent() {
       return (
         log.actor?.name?.toLowerCase().includes(query) ||
         log.actor?.email?.toLowerCase().includes(query) ||
-        log.action?.toLowerCase().includes(query) ||
+        log.sentence.toLowerCase().includes(query) ||
         log.entityType?.toLowerCase().includes(query) ||
         log.entityId?.toLowerCase().includes(query) ||
         log.details?.toLowerCase().includes(query)
@@ -109,16 +121,9 @@ export function ActivityContent() {
     return 'bg-muted text-muted-foreground';
   };
 
-  const getActionLabel = (action: string) => {
-    // Format action string to readable label
-    return action
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, (l) => l.toUpperCase());
-  };
-
   const getActorName = (actor: ActivityLog['actor']) => {
     if (!actor) return 'Unknown';
-    return actor.name || actor.email || 'Unknown';
+    return actor.name || actor.email || actor.type.charAt(0).toUpperCase() + actor.type.slice(1);
   };
 
   const getActorTypeBadge = (actorType: string) => {
@@ -224,13 +229,8 @@ export function ActivityContent() {
                             </div>
                           </div>
                           <p className="text-sm text-foreground mb-1">
-                            {getActionLabel(log.action)}
+                            {log.sentence}
                           </p>
-                          {log.entityType && log.entityId && (
-                            <p className="text-xs text-muted-foreground mb-1">
-                              {log.entityType}: {log.entityId.slice(0, 30)}...
-                            </p>
-                          )}
                         </div>
                         <div className="text-right flex-shrink-0">
                           <p className="text-sm font-medium text-foreground">
