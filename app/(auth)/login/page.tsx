@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { useStationSession } from '@/hooks/useStationSession';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,6 +12,12 @@ import { Button } from '@/components/ui/button';
 import { Logo } from '@/components/Logo';
 import { Loader2, ArrowRight, Lock } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
+
+/** Where to return after signing in again. Only paths inside the app are accepted. */
+function nextPath() {
+  const next = new URLSearchParams(window.location.search).get('next');
+  return next?.startsWith('/washstation/') ? next : '/washstation/dashboard';
+}
 
 type LoginStep = 'branch-code' | 'branch-info' | 'station-login';
 
@@ -26,11 +33,12 @@ interface BranchInfo {
 
 export default function LoginPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { login, stationToken, isSessionValid, isLoading: isSessionLoading } = useStationSession();
   
   useEffect(() => {
     if (stationToken && isSessionValid && !isSessionLoading) {
-      router.push("/washstation/dashboard")
+      router.push(nextPath())
     }
   }, [router, stationToken, isSessionValid, isSessionLoading])
 
@@ -133,12 +141,13 @@ export default function LoginPage() {
       })
 
       if (result.stationToken) {
+        queryClient.clear()
         toast({
           title: "Station login successful",
           description: `Welcome to ${result.branchName}`,
         })
 
-        router.push("/washstation/dashboard")
+        router.push(nextPath())
       } else {
         throw new Error("Station login failed")
       }

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useStationSession } from "@/hooks/useStationSession"
+import { useQuery } from '@tanstack/react-query'
 import { fetchApi } from "@/lib/api-client"
 import {
   Search, Phone, Mail, Scale, Package, Trash2, MessageSquare,
@@ -77,17 +78,11 @@ export function OnlineOrdersContent() {
   const [extraDryLoads, setExtraDryLoads] = useState(0)
   const [overriddenServiceType, setOverriddenServiceType] = useState<string | null>(null)
 
-  const [activeBagNumbers, setActiveBagNumbers] = useState<string[]>([])
-  const [allOrders, setAllOrders] = useState<OnlineOrder[]>([])
-  const [branchInfo, setBranchInfo] = useState<{ deliveryFee: number } | null>(null)
-  const [branchServices, setBranchServices] = useState<ServiceOption[]>([])
-  const [isLoadingOrders, setIsLoadingOrders] = useState(true)
-
-  useEffect(() => {
-    if (!stationToken || !isSessionValid) return
-    let active = true
-    const loadOrders = async () => {
-      try {
+  const onlineQuery = useQuery({
+    queryKey: ['online-orders', stationToken],
+    enabled: !!stationToken && isSessionValid,
+    refetchInterval: 10_000,
+    queryFn: async () => {
         const [ordersResult, bagNumbers, info, services] = await Promise.all([
           fetchApi<{ items: Array<{
             id: string;
@@ -122,8 +117,7 @@ export function OnlineOrdersContent() {
             extraDryPricePesewas: string | null;
           }>>('/v1/station/services?limit=100'),
         ])
-        if (!active) return
-        setAllOrders(ordersResult.items.map((order) => ({
+        const orders: OnlineOrder[] = ordersResult.items.map((order) => ({
           ...order,
           _id: order.id,
           createdAt: new Date(order.placedAt).getTime(),
@@ -131,31 +125,29 @@ export function OnlineOrdersContent() {
           finalPrice: order.finalPricePesewas / 100,
           totalPrice: order.basePricePesewas / 100,
           customer: { ...order.customer, _id: '' },
-        })))
-        setActiveBagNumbers(bagNumbers)
-        setBranchInfo({ deliveryFee: Number(info.deliveryFeePesewas) / 100 })
-        setBranchServices(services.map((service) => ({
+        }))
+        const info_: { deliveryFee: number } = { deliveryFee: Number(info.deliveryFeePesewas) / 100 }
+        const serviceOptions: ServiceOption[] = services.map((service) => ({
           ...service,
           _id: service.id,
           price: Number(service.pricePesewas) / 100,
           extraWashPrice: service.extraWashPricePesewas ? Number(service.extraWashPricePesewas) / 100 : undefined,
           extraDryPrice: service.extraDryPricePesewas ? Number(service.extraDryPricePesewas) / 100 : undefined,
           showOnCustomerSide: true,
-        })))
-      } catch (error) {
-        if (active) toast.error(error instanceof Error ? error.message : "Unable to load online orders")
-      } finally {
-        if (active) setIsLoadingOrders(false)
-      }
-    }
+        }))
+        return { orders, bagNumbers, info: info_, services: serviceOptions }
+    },
+  })
+  const allOrders: OnlineOrder[] = onlineQuery.data?.orders ?? []
+  const activeBagNumbers = onlineQuery.data?.bagNumbers ?? []
+  const branchInfo = onlineQuery.data?.info ?? null
+  const branchServices = onlineQuery.data?.services ?? []
+  const isLoadingOrders = onlineQuery.isPending
+  const onlineError = onlineQuery.error?.message
 
-    void loadOrders()
-    const interval = window.setInterval(loadOrders, 10_000)
-    return () => {
-      active = false
-      window.clearInterval(interval)
-    }
-  }, [stationToken, isSessionValid])
+  useEffect(() => {
+    if (onlineError) toast.error(onlineError, { id: 'online-orders-load' })
+  }, [onlineError])
 
   const pendingOrders = allOrders
     .filter(o => o.status === "pending_dropoff" || o.status === "pending")

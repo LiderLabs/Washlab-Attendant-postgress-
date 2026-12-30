@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useStationSession } from '@/hooks/useStationSession';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import type { OrderStatus } from '../order-types';
 import { StatCard } from '../StatCard';
@@ -78,28 +79,19 @@ function getTodayRange() {
 export function DashboardContent() {
   const router = useRouter();
   const { stationToken, isSessionValid, isLoading: sessionLoading } = useStationSession();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [orders, setOrders] = useState<DashboardOrderView[]>([]);
-  const [branchServices, setBranchServices] = useState<DashboardService[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const refreshDashboard = useCallback(async () => {
-    if (!stationToken || !isSessionValid) return;
-
+  const dashboardQuery = useQuery({
+    queryKey: ['dashboard', stationToken],
+    enabled: !!stationToken && isSessionValid,
+    refetchInterval: 10_000,
+    queryFn: async () => {
     const range = getTodayRange();
     const statsParams = new URLSearchParams(range);
-    try {
-      const [statsResult, orderResult, servicesResult] = await Promise.all([
-        fetchApi<DashboardStats>(`/v1/station/stats?${statsParams.toString()}`),
-        fetchApi<{ items: DashboardOrder[]; nextCursor: string | null }>(
-          '/v1/station/orders?limit=100',
-        ),
-        fetchApi<DashboardService[]>('/v1/station/services?limit=100'),
-      ]);
-
-      setStats(statsResult);
-      setOrders(orderResult.items.map((order) => ({
+    const [statsResult, orderResult, servicesResult] = await Promise.all([
+      fetchApi<DashboardStats>(`/v1/station/stats?${statsParams.toString()}`),
+      fetchApi<{ items: DashboardOrder[]; nextCursor: string | null }>('/v1/station/orders?limit=100'),
+      fetchApi<DashboardService[]>('/v1/station/services?limit=100'),
+    ]);
+    const orders: DashboardOrderView[] = orderResult.items.map((order) => ({
         _id: order.id,
         orderNumber: order.orderNumber,
         status: order.status,
@@ -110,23 +102,16 @@ export function DashboardContent() {
         whitesSeparate: order.whitesSeparate,
         paymentStatus: order.paymentStatus,
         customer: order.customer,
-      })));
-      setBranchServices(servicesResult);
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Unable to load dashboard');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [stationToken, isSessionValid]);
-
-  useEffect(() => {
-    if (!stationToken || !isSessionValid) return;
-    setIsLoading(true);
-    void refreshDashboard();
-    const intervalId = window.setInterval(() => { void refreshDashboard(); }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [stationToken, isSessionValid, refreshDashboard]);
+      }));
+    return { stats: statsResult, orders, services: servicesResult };
+    },
+  });
+  const stats = dashboardQuery.data?.stats ?? null;
+  const orders = dashboardQuery.data?.orders ?? [];
+  const branchServices = dashboardQuery.data?.services ?? [];
+  const isLoading = dashboardQuery.isPending;
+  const loadError = dashboardQuery.error?.message ?? null;
+  const refreshDashboard = () => dashboardQuery.refetch();
 
   if (sessionLoading || !isSessionValid) {
     return (

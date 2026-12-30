@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, User, Phone, Mail, Plus, Star, Clock, CheckCircle, ChevronDown, ChevronUp, CreditCard } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 
 interface CustomerOrder {
@@ -25,69 +26,45 @@ interface CustomerOrder {
   customer: { id: string };
 }
 
-interface CustomerCardData {
-  key: string;
-  orders: Array<{
-    _id: string;
-    orderNumber: string;
-    status: string;
-    serviceType: string;
-    finalPrice: number;
-    paymentStatus: string;
-    bagCardNumber?: string;
-    createdAt: number;
-  }>;
-  points: number;
-  error: string | null;
-}
 
 function CustomerCard({ customer, stationToken }: { customer: import('@/hooks/useStationCustomers').StationCustomer, stationToken: string | null }) {
   const [expanded, setExpanded] = useState(false);
   const router = useRouter();
-  const [customerData, setCustomerData] = useState<CustomerCardData | null>(null);
-  const requestKey = expanded && stationToken ? `${stationToken}:${customer._id}` : null;
-  const currentData = requestKey && customerData?.key === requestKey ? customerData : null;
+  const enabled = expanded && !!stationToken;
+  const ordersQuery = useInfiniteQuery({
+    queryKey: ['customer-orders', stationToken, customer._id],
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ search: customer.phoneNumber, limit: '100' });
+      if (pageParam) params.set('cursor', pageParam);
+      return fetchApi<{ items: CustomerOrder[]; nextCursor: string | null }>(`/v1/station/orders?${params.toString()}`);
+    },
+    initialPageParam: '',
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled,
+  });
+  const loyaltyQuery = useQuery({
+    queryKey: ['loyalty', stationToken, customer._id],
+    queryFn: () => fetchApi<{ points: number }>(`/v1/station/customers/${encodeURIComponent(customer._id)}/loyalty`),
+    enabled,
+  });
 
-  useEffect(() => {
-    if (!requestKey || !stationToken) return;
-    let active = true;
-    const params = new URLSearchParams({ search: customer.phoneNumber, limit: '100' });
-    void Promise.all([
-      fetchApi<{ items: CustomerOrder[]; nextCursor: string | null }>(
-        `/v1/station/orders?${params.toString()}`,
-      ),
-      fetchApi<{ points: number }>(
-        `/v1/station/customers/${encodeURIComponent(customer._id)}/loyalty`,
-      ),
-    ]).then(([ordersResult, loyalty]) => {
-      if (!active) return;
-      const orders = ordersResult.items
-        .filter((order) => order.customer.id === customer._id)
-        .map((order) => ({
-          _id: order.id,
-          orderNumber: order.orderNumber,
-          status: order.status,
-          serviceType: order.serviceType,
-          finalPrice: order.finalPricePesewas / 100,
-          paymentStatus: order.paymentStatus,
-          bagCardNumber: order.bagNumber ?? undefined,
-          createdAt: Date.parse(order.placedAt),
-        }));
-      setCustomerData({ key: requestKey, orders, points: loyalty.points, error: null });
-    }).catch((error: unknown) => {
-      if (active) {
-        setCustomerData({
-          key: requestKey,
-          orders: [],
-          points: 0,
-          error: error instanceof Error ? error.message : 'Unable to load customer details',
-        });
-      }
-    });
-    return () => { active = false; };
-  }, [customer._id, customer.phoneNumber, requestKey, stationToken]);
-
-  const allOrders = currentData?.orders ?? [];
+  const allOrders = (ordersQuery.data?.pages ?? [])
+    .flatMap((page) => page.items)
+    .filter((order) => order.customer.id === customer._id)
+    .map((order) => ({
+      _id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      serviceType: order.serviceType,
+      finalPrice: order.finalPricePesewas / 100,
+      paymentStatus: order.paymentStatus,
+      bagCardNumber: order.bagNumber ?? undefined,
+      createdAt: Date.parse(order.placedAt),
+    }));
+  const loadError = ordersQuery.error?.message ?? loyaltyQuery.error?.message ?? null;
+  const currentData = enabled && !ordersQuery.isPending && !loyaltyQuery.isPending
+    ? { points: loyaltyQuery.data?.points ?? 0, error: loadError }
+    : null;
 
   const activeOrders = allOrders.filter((o: any) =>
     !["completed", "cancelled", "delivered"].includes(o.status)
@@ -197,8 +174,14 @@ function CustomerCard({ customer, stationToken }: { customer: import('@/hooks/us
             <Plus className="w-4 h-4 mr-2" /> New Order for {customer.name.split(" ")[0]}
           </Button>
 
+          {ordersQuery.hasNextPage && (
+            <Button variant="outline" className="w-full h-11" disabled={ordersQuery.isFetchingNextPage} onClick={() => void ordersQuery.fetchNextPage()}>
+              {ordersQuery.isFetchingNextPage ? "Loading…" : "Load older orders"}
+            </Button>
+          )}
+
           {/* Active Orders */}
-          {requestKey && currentData === null ? (
+          {currentData === null ? (
             <div className="flex justify-center py-2"><LoadingSpinner text="Loading orders..." /></div>
           ) : activeOrders.length > 0 ? (
             <div>

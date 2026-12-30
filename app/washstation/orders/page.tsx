@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Search, Filter, RefreshCw } from "lucide-react";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
 
 type OrderFilter = OrderStatus | "all" | "completed" | "unpaid";
@@ -61,63 +62,49 @@ export default function OrdersPage() {
   const { stationToken, isSessionValid } = useStationSession();
   const [selectedStatus, setSelectedStatus] = useState<OrderFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [orders, setOrders] = useState<DisplayOrder[]>([]);
-  const [branchServices, setBranchServices] = useState<ApiService[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const router = useRouter();
 
-  const refreshOrders = useCallback(async () => {
-    if (!stationToken || !isSessionValid) return;
-    try {
+  const enabled = !!stationToken && isSessionValid;
+  const search = searchQuery.trim();
+  const ordersQuery = useInfiniteQuery({
+    queryKey: ["orders", stationToken, search],
+    queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: "100" });
-      if (searchQuery.trim()) params.set("search", searchQuery.trim());
-      const result = await fetchApi<{ items: ApiOrder[]; nextCursor: string | null }>(
-        `/v1/station/orders?${params.toString()}`,
-      );
-      setOrders(result.items.map((order) => ({
-        _id: order.id,
-        orderNumber: order.orderNumber,
-        orderType: order.orderType === "walk_in" ? "walk_in" : "online",
-        status: order.status,
-        serviceType: order.serviceType,
-        bagCardNumber: order.bagNumber ?? undefined,
-        actualWeight: order.weightKg ?? undefined,
-        finalPrice: order.finalPricePesewas / 100,
-        paymentStatus: order.paymentStatus,
-        paymentMethod: order.paymentMethod ?? undefined,
-        createdAt: Date.parse(order.placedAt),
-        customer: order.customer,
-      })));
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Unable to load orders");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [stationToken, isSessionValid, searchQuery]);
+      if (search) params.set("search", search);
+      if (pageParam) params.set("cursor", pageParam);
+      return fetchApi<{ items: ApiOrder[]; nextCursor: string | null }>(`/v1/station/orders?${params.toString()}`);
+    },
+    initialPageParam: "",
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled,
+    placeholderData: keepPreviousData,
+    // Refreshing reloads every page shown, so slow down once older pages are open.
+    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) > 1 ? 30_000 : 10_000),
+  });
+  const servicesQuery = useQuery({
+    queryKey: ["services", stationToken],
+    queryFn: () => fetchApi<ApiService[]>("/v1/station/services?limit=100"),
+    enabled,
+  });
 
-  useEffect(() => {
-    if (!stationToken || !isSessionValid) return;
-    let active = true;
-    const loadServices = async () => {
-      try {
-        const services = await fetchApi<ApiService[]>("/v1/station/services?limit=100");
-        if (active) setBranchServices(services);
-      } catch (error) {
-        if (active) setLoadError(error instanceof Error ? error.message : "Unable to load branch services");
-      }
-    };
-    void loadServices();
-    return () => { active = false };
-  }, [stationToken, isSessionValid]);
-
-  useEffect(() => {
-    if (!stationToken || !isSessionValid) return;
-    void refreshOrders();
-    const intervalId = window.setInterval(() => { void refreshOrders() }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [stationToken, isSessionValid, refreshOrders]);
+  const orders: DisplayOrder[] = (ordersQuery.data?.pages ?? []).flatMap((page) => page.items).map((order) => ({
+    _id: order.id,
+    orderNumber: order.orderNumber,
+    orderType: order.orderType === "walk_in" ? "walk_in" : "online",
+    status: order.status,
+    serviceType: order.serviceType,
+    bagCardNumber: order.bagNumber ?? undefined,
+    actualWeight: order.weightKg ?? undefined,
+    finalPrice: order.finalPricePesewas / 100,
+    paymentStatus: order.paymentStatus,
+    paymentMethod: order.paymentMethod ?? undefined,
+    createdAt: Date.parse(order.placedAt),
+    customer: order.customer,
+  }));
+  const branchServices = servicesQuery.data ?? [];
+  const isLoading = ordersQuery.isPending;
+  const loadError = ordersQuery.error?.message ?? servicesQuery.error?.message ?? null;
+  const refreshOrders = () => ordersQuery.refetch();
 
   const filteredOrders = orders.filter((order) => {
     if (order.orderType === "online") {
@@ -191,6 +178,13 @@ export default function OrdersPage() {
               title="No orders found"
               description={searchQuery ? "Try adjusting your search query" : "Orders will appear here once they are created"}
             />
+          )}
+          {ordersQuery.hasNextPage && (
+            <div className="mt-4 flex justify-center">
+              <Button variant="outline" className="h-11 px-8" disabled={ordersQuery.isFetchingNextPage} onClick={() => void ordersQuery.fetchNextPage()}>
+                {ordersQuery.isFetchingNextPage ? "Loading…" : "Load older orders"}
+              </Button>
+            </div>
           )}
         </div>
       </div>

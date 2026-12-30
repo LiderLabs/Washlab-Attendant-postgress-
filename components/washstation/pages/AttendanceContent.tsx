@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useStationSession } from '@/hooks/useStationSession';
 import { useStationAttendance } from '@/hooks/useStationAttendance';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -36,42 +37,22 @@ export function AttendanceContent() {
     error: activeError,
   } = useStationAttendance(stationToken);
 
-  const [attendanceHistory, setAttendanceHistory] = useState<AttendanceHistoryItem[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(true);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-
-  const refreshHistory = useCallback(async () => {
-    if (!stationToken) {
-      setAttendanceHistory([]);
-      setHistoryLoading(false);
-      return;
-    }
-
-    const params = new URLSearchParams({
-      limit: '100',
-      startDate: startOfToday().toISOString(),
-      endDate: endOfToday().toISOString(),
-    });
-    try {
-      const rows = await fetchApi<AttendanceHistoryItem[]>(
-        `/v1/station/attendance/history?${params.toString()}`,
-      );
-      setAttendanceHistory(rows);
-      setHistoryError(null);
-    } catch (error) {
-      setHistoryError(error instanceof Error ? error.message : 'Unable to load attendance history');
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, [stationToken]);
-
-  useEffect(() => {
-    setHistoryLoading(true);
-    void refreshHistory();
-    if (!stationToken) return;
-    const intervalId = window.setInterval(() => { void refreshHistory(); }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [refreshHistory, stationToken]);
+  const historyQuery = useQuery({
+    queryKey: ['attendance-history', stationToken],
+    enabled: !!stationToken,
+    refetchInterval: 10_000,
+    queryFn: () => {
+      const params = new URLSearchParams({
+        limit: '100',
+        startDate: startOfToday().toISOString(),
+        endDate: endOfToday().toISOString(),
+      });
+      return fetchApi<AttendanceHistoryItem[]>(`/v1/station/attendance/history?${params.toString()}`);
+    },
+  });
+  const attendanceHistory = historyQuery.data ?? [];
+  const historyLoading = !!stationToken && historyQuery.isPending;
+  const historyError = historyQuery.error?.message ?? null;
 
   const isLoading = activeLoading || historyLoading;
 

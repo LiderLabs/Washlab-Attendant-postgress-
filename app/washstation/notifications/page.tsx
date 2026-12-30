@@ -32,6 +32,8 @@ import {
   Package,
 } from "lucide-react"
 import { toast } from "sonner"
+import { useQuery } from '@tanstack/react-query'
+import { useUnreadCount } from '@/hooks/useUnreadCount'
 import { fetchApi } from '@/lib/api-client'
 import {
   Dialog,
@@ -67,37 +69,25 @@ export default function NotificationsPage() {
   const [typeFilter, setTypeFilter] = useState<string>("all")
   const [readFilter, setReadFilter] = useState<string>("all")
   const [selectedNotification, setSelectedNotification] = useState<StationNotification | null>(null)
-  const [allNotifications, setAllNotifications] = useState<StationNotification[]>([])
-  const [unreadCount, setUnreadCount] = useState(0)
-  const [isLoading, setIsLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
 
-  const refreshNotifications = useCallback(async () => {
-    if (!stationToken) return
-    try {
-      const [notifications, unread] = await Promise.all([
-        fetchApi<StationNotificationResponse[]>('/v1/station/notifications?limit=100'),
-        fetchApi<{ unreadCount: number }>('/v1/station/notifications/unread-count'),
-      ])
-      setAllNotifications(notifications.map(({ id, ...notification }) => ({
-        ...notification,
-        _id: id,
-      })))
-      setUnreadCount(unread.unreadCount)
-      setLoadError(null)
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Unable to load notifications')
-    } finally {
-      setIsLoading(false)
-    }
-  }, [stationToken])
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications', stationToken],
+    queryFn: async () => {
+      const rows = await fetchApi<StationNotificationResponse[]>('/v1/station/notifications?limit=100')
+      return rows.map(({ id, ...notification }) => ({ ...notification, _id: id }))
+    },
+    enabled: !!stationToken,
+    refetchInterval: 10_000,
+  })
+  const unreadQuery = useUnreadCount(stationToken)
+  const allNotifications: StationNotification[] = notificationsQuery.data ?? []
+  const unreadCount = unreadQuery.data?.unreadCount ?? 0
+  const isLoading = notificationsQuery.isPending
+  const loadError = notificationsQuery.error?.message ?? null
 
-  useEffect(() => {
-    if (!stationToken) return
-    void refreshNotifications()
-    const intervalId = window.setInterval(() => { void refreshNotifications() }, 10_000)
-    return () => window.clearInterval(intervalId)
-  }, [stationToken, refreshNotifications])
+  const refreshNotifications = async () => {
+    await Promise.all([notificationsQuery.refetch(), unreadQuery.refetch()])
+  }
 
   // Filter notifications
   const filteredNotifications = allNotifications.filter((notification: any) => {

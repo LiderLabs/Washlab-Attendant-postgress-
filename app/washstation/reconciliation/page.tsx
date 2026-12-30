@@ -5,6 +5,7 @@ import { WashStationLayout } from "@/components/washstation/WashStationLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useQuery } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
 import {
   AlertCircle, Banknote, CheckCircle2, History, KeyRound, Loader2,
@@ -84,13 +85,6 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function ReconciliationPage() {
   const { stationToken, isSessionValid } = useStationSession();
-  const [summary, setSummary] = useState<CashSummary | null>(null);
-  const [todayOrders, setTodayOrders] = useState<CashOrder[]>([]);
-  const [deductions, setDeductions] = useState<CashDeduction[]>([]);
-  const [history, setHistory] = useState<ReconHistory | null>(null);
-  const [attendances, setAttendances] = useState<ActiveAttendance[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
 
   const [flowStep, setFlowStep] = useState<FlowStep>("idle");
   const [momoNumber, setMomoNumber] = useState("");
@@ -110,39 +104,35 @@ export default function ReconciliationPage() {
   const [deductionPin, setDeductionPin] = useState("");
   const [savingDeduction, setSavingDeduction] = useState(false);
   const pollBusyRef = useRef(false);
-  const refreshBusyRef = useRef(false);
-  const reportedLoadErrorRef = useRef(false);
 
-  const refreshData = useCallback(async () => {
-    if (!stationToken || !isSessionValid || refreshBusyRef.current) return;
-    refreshBusyRef.current = true;
-    try {
-      const [nextSummary, ordersResponse, deductionsResponse, nextHistory, activeRows] = await Promise.all([
+  const cashQuery = useQuery({
+    queryKey: ["cash", stationToken],
+    enabled: !!stationToken && isSessionValid,
+    refetchInterval: 10_000,
+    queryFn: async () => {
+      const [summary, todayOrders, deductions, history, attendances] = await Promise.all([
         fetchApi<CashSummary>("/v1/station/cash/summary"),
-        fetchApi<{ items: CashOrder[]; total: number }>("/v1/station/cash/orders?limit=100"),
-        fetchApi<{ items: CashDeduction[]; total: number }>("/v1/station/cash/deductions?limit=100"),
+        fetchApi<CashOrder[]>("/v1/station/cash/orders?limit=100"),
+        fetchApi<CashDeduction[]>("/v1/station/cash/deductions?limit=100"),
         fetchApi<ReconHistory>("/v1/station/cash/history?limit=100"),
         fetchApi<ActiveAttendance[]>("/v1/station/attendance/active?limit=100"),
       ]);
-      setSummary(nextSummary);
-      setTodayOrders(ordersResponse.items);
-      setDeductions(deductionsResponse.items);
-      setHistory(nextHistory);
-      setAttendances(activeRows);
-      setLoadError(null);
-      reportedLoadErrorRef.current = false;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unable to load cash reconciliation data";
-      setLoadError(message);
-      if (!reportedLoadErrorRef.current) {
-        toast.error(message);
-        reportedLoadErrorRef.current = true;
-      }
-    } finally {
-      setIsLoading(false);
-      refreshBusyRef.current = false;
-    }
-  }, [stationToken, isSessionValid]);
+      return { summary, todayOrders, deductions, history, attendances };
+    },
+  });
+  const summary = cashQuery.data?.summary ?? null;
+  const todayOrders = cashQuery.data?.todayOrders ?? [];
+  const deductions = cashQuery.data?.deductions ?? [];
+  const history = cashQuery.data?.history ?? null;
+  const attendances = cashQuery.data?.attendances ?? [];
+  const loadError = cashQuery.error?.message ?? null;
+  const isLoading = cashQuery.isPending;
+  const { refetch } = cashQuery;
+  const refreshData = useCallback(async () => { await refetch(); }, [refetch]);
+
+  useEffect(() => {
+    if (loadError) toast.error(loadError, { id: "cash-load" });
+  }, [loadError]);
 
   useEffect(() => {
     if (!stationToken || !isSessionValid) return;
@@ -155,10 +145,7 @@ export default function ReconciliationPage() {
       setPendingAmount(Number(savedAmount ?? 0));
       setFlowStep("loading");
     }
-    void refreshData();
-    const intervalId = window.setInterval(() => { void refreshData() }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [stationToken, isSessionValid, refreshData]);
+  }, [stationToken, isSessionValid]);
 
   useEffect(() => {
     if (momoNumber) window.localStorage.setItem("recon_momo_number", momoNumber);
@@ -213,7 +200,7 @@ export default function ReconciliationPage() {
   useEffect(() => {
     if (!pendingReference || flowStep === "success" || pollBusyRef.current) return;
     const intervalId = window.setInterval(async () => {
-      if (pollBusyRef.current) return;
+      if (pollBusyRef.current || document.hidden) return;
       pollBusyRef.current = true;
       try {
         const status = await verifyReference(pendingReference, pendingAmount, momoNumber);

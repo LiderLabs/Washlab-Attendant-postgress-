@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { useStationSession } from './useStationSession';
 import { toast } from 'sonner';
@@ -92,42 +92,16 @@ export function useStationInventory(
     status?: InventoryStatus;
   },
 ) {
-  const [allInventory, setAllInventory] = useState<InventoryItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const requestInFlight = useRef(false);
-  const hasLoaded = useRef(false);
-
-  const refresh = useCallback(async () => {
-    if (!stationToken) {
-      setAllInventory([]);
-      setIsLoading(false);
-      return;
-    }
-    if (requestInFlight.current) return;
-
-    requestInFlight.current = true;
-    if (!hasLoaded.current) setIsLoading(true);
-    try {
-      const result = await fetchApi<InventoryResponse[]>('/v1/station/inventory');
-      setAllInventory(result.map(toInventoryItem));
-      setError(null);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Unable to load inventory');
-    } finally {
-      requestInFlight.current = false;
-      hasLoaded.current = true;
-      setIsLoading(false);
-    }
-  }, [stationToken]);
-
-  useEffect(() => {
-    hasLoaded.current = false;
-    void refresh();
-    if (!stationToken) return;
-    const intervalId = window.setInterval(() => { void refresh(); }, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [refresh, stationToken]);
+  const query = useQuery({
+    queryKey: ['inventory', stationToken],
+    enabled: !!stationToken,
+    refetchInterval: 10_000,
+    queryFn: async () => (await fetchApi<InventoryResponse[]>('/v1/station/inventory')).map(toInventoryItem),
+  });
+  const allInventory: InventoryItem[] = query.data ?? [];
+  const isLoading = !!stationToken && query.isPending;
+  const error = query.error?.message ?? null;
+  const refresh = async () => { await query.refetch(); };
 
   const inventory = allInventory.filter((item) => {
     if (filters?.category && item.category !== filters.category) return false;
@@ -151,7 +125,7 @@ export function useUpdateInventoryStock() {
   return {
     updateStock: async (itemId: string, currentStock: number) => {
       if (!stationToken) {
-        toast.error('Session expired. Please refresh.');
+        toast.error('Your session ended. Sign in again.');
         return { success: false };
       }
 
@@ -176,7 +150,7 @@ export function usePlaceInventoryOrder() {
   return {
     placeOrder: async (itemId: string, orderQuantity: number, expectedArrivalDate?: number) => {
       if (!stationToken) {
-        toast.error('Session expired. Please refresh.');
+        toast.error('Your session ended. Sign in again.');
         return { success: false };
       }
 
@@ -209,7 +183,7 @@ export function useReceiveInventoryOrder() {
   return {
     receiveOrder: async (itemId: string, receivedQuantity?: number) => {
       if (!stationToken) {
-        toast.error('Session expired. Please refresh.');
+        toast.error('Your session ended. Sign in again.');
         return { success: false };
       }
 
@@ -243,7 +217,7 @@ export function useCreateInventoryItem() {
       description?: string,
     ) => {
       if (!stationToken) {
-        toast.error('Session expired. Please refresh.');
+        toast.error('Your session ended. Sign in again.');
         return { success: false };
       }
 

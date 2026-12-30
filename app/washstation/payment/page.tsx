@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { WashStationLayout } from "@/components/washstation/WashStationLayout";
 import { useStationSession } from "@/hooks/useStationSession";
+import { useQuery } from "@tanstack/react-query";
 import { fetchApi } from "@/lib/api-client";
 import { ArrowLeft, Banknote, CheckCircle2, Loader2, Smartphone } from "lucide-react";
 import { toast } from "sonner";
@@ -114,6 +115,14 @@ function PaymentContent() {
     }
   }, [orderId, stationToken, isSessionValid]);
 
+  useQuery({
+    queryKey: ["payment-order", stationToken, orderId],
+    queryFn: () => loadOrder(),
+    enabled: !!stationToken && isSessionValid && !!orderId,
+    refetchInterval: 10_000,
+    gcTime: 0,
+  });
+
   useEffect(() => {
     if (!stationToken || !isSessionValid || !orderId) return;
     void loadOrder();
@@ -215,7 +224,7 @@ function PaymentContent() {
 
   useEffect(() => {
     if (!pendingReference || !order || order.paymentStatus === "paid") return;
-    const intervalId = window.setInterval(() => { void finalizePayment(pendingReference) }, 10_000);
+    const intervalId = window.setInterval(() => { if (!document.hidden) void finalizePayment(pendingReference) }, 10_000);
     return () => window.clearInterval(intervalId);
   }, [pendingReference, order, finalizePayment]);
 

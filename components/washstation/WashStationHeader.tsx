@@ -18,6 +18,8 @@ import {
 import { formatDistanceToNow } from 'date-fns';
 import { useStationSession } from '@/hooks/useStationSession';
 import { useToast } from '@/hooks/use-toast';
+import { useQueryClient } from '@tanstack/react-query';
+import { useUnreadCount } from '@/hooks/useUnreadCount';
 import { fetchApi } from '@/lib/api-client';
 
 interface AttendanceInfo {
@@ -50,30 +52,10 @@ const WashStationHeader = ({
   const pathname = usePathname();
   const isNewOrderPage = pathname === '/washstation/new-order';
   const { stationToken, clearSession } = useStationSession();
-  const [unreadCount, setUnreadCount] = useState(0);
+  const queryClient = useQueryClient();
+  const unreadCount = useUnreadCount(stationToken).data?.unreadCount ?? 0;
   const { toast } = useToast();
   const displayedUnreadCount = stationToken ? unreadCount : 0;
-
-  useEffect(() => {
-    if (!stationToken) return;
-
-    let active = true;
-    const loadUnreadCount = async () => {
-      try {
-        const result = await fetchApi<{ unreadCount: number }>('/v1/station/notifications/unread-count');
-        if (active) setUnreadCount(result.unreadCount);
-      } catch (error) {
-        console.error('Unable to load unread notification count:', error);
-      }
-    };
-
-    void loadUnreadCount();
-    const interval = window.setInterval(loadUnreadCount, 10_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, [stationToken]);
 
   const handleSignOut = async () => {
     try {
@@ -85,6 +67,7 @@ const WashStationHeader = ({
         }
       }
       clearSession();
+      queryClient.clear();
       router.push('/login');
       
       toast({

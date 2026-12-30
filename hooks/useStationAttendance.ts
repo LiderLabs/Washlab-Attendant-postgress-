@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 
 interface ActiveAttendanceResponse {
@@ -23,51 +23,24 @@ export interface StationAttendance {
 }
 
 export function useStationAttendance(stationToken: string | null) {
-  const [attendances, setAttendances] = useState<StationAttendance[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!stationToken) {
-      setAttendances([]);
-      setIsLoading(false);
-      setError(null);
-      return;
-    }
-
-    let active = true;
-    const refresh = async () => {
-      try {
-        const rows = await fetchApi<ActiveAttendanceResponse[]>(
-          '/v1/station/attendance/active?limit=100',
-        );
-        if (active) {
-          setAttendances(rows.map((row) => ({
-            _id: row.attendanceId,
-            attendanceId: row.attendanceId,
-            attendantId: row.attendantId,
-            clockInAt: Date.parse(row.clockInAt),
-            attendant: { _id: row.attendantId, name: row.attendantName, email: '' },
-          })));
-          setError(null);
-        }
-      } catch (requestError) {
-        if (active) {
-          setError(requestError instanceof Error ? requestError.message : 'Unable to load attendance');
-        }
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    };
-
-    setIsLoading(true);
-    void refresh();
-    const intervalId = window.setInterval(() => { void refresh(); }, 10_000);
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-    };
-  }, [stationToken]);
+  const query = useQuery({
+    queryKey: ['active-attendance', stationToken],
+    enabled: !!stationToken,
+    refetchInterval: 10_000,
+    queryFn: async (): Promise<StationAttendance[]> => {
+      const rows = await fetchApi<ActiveAttendanceResponse[]>('/v1/station/attendance/active?limit=100');
+      return rows.map((row) => ({
+        _id: row.attendanceId,
+        attendanceId: row.attendanceId,
+        attendantId: row.attendantId,
+        clockInAt: Date.parse(row.clockInAt),
+        attendant: { _id: row.attendantId, name: row.attendantName, email: '' },
+      }));
+    },
+  });
+  const attendances = query.data ?? [];
+  const isLoading = !!stationToken && query.isPending;
+  const error = query.error?.message ?? null;
 
   const attendance = attendances[0] ?? null;
 
